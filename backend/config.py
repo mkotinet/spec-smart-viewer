@@ -26,14 +26,34 @@ STATIC_DIR = FRONTEND_DIR / "static"
 VERSION_FILE = BASE_DIR / "version.json"
 
 
+ALLOWED_COLLECTIONS = ("spec", "kec")
+
+
+def normalize_collection(collection: str | None) -> str:
+    val = (collection or "spec").strip().lower()
+    if val not in ALLOWED_COLLECTIONS:
+        raise ValueError(f"허용되지 않은 컬렉션입니다: {collection}")
+    return val
+
+
 def get_data_dir() -> Path:
     d = Path(os.environ.get("DATA_DIR", str(BASE_DIR / "data")))
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def get_db_path() -> Path:
-    return get_data_dir() / "specs.db"
+def get_collection_dir(collection: str = "spec") -> Path:
+    col = normalize_collection(collection)
+    base = get_data_dir()
+    if col == "spec":
+        return base
+    sub = base / col
+    sub.mkdir(parents=True, exist_ok=True)
+    return sub
+
+
+def get_db_path(collection: str = "spec") -> Path:
+    return get_collection_dir(collection) / "specs.db"
 
 
 def get_auth_db_path() -> Path:

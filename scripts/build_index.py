@@ -48,13 +48,31 @@ _RE_KH_CODE = re.compile(r"(KH_\d{6,10})", re.IGNORECASE)
 _RE_SPEC_CODE = re.compile(r"\(([A-Z]\d{4,6})\)", re.IGNORECASE)
 _RE_REV_DATE = re.compile(r"_(\d{6,8})$")
 _RE_HEADING = re.compile(r"^(\d+(?:\.\d+){0,3})\.\s+(.+)$")
+_RE_KEC_HEADING = re.compile(r"^(\d{3}(?:\.\d+){0,2})\s+(.+)$")
+_RE_KEC_CHAPTER = re.compile(r"^([1-8])\.\s+(공통사항|저압전기설비|고압.+전기설비|전기철도설비|분산형전원설비|발전용\s*화력설비|발전용\s*수력설비|보칙)$")
 _RE_PAGE_FRAC = re.compile(r"^\d+\s*/\s*\d+$")
-_RE_TOC_DOTS = re.compile(r"\.{4,}\s*\d+\s*$")
+_RE_DASH_PAGE = re.compile(r"^-\s*\d+\s*-$")
+_RE_TOC_DOTS = re.compile(r"(?:\.{4,}|·{4,})\s*\d+\s*$")
 
 
 def parse_spec_filename(filename: str) -> dict[str, str]:
-    """시방서 파일명에서 KH 코드, 규격 코드(I24000), 개정년월, 문서 제목 추출."""
-    stem = Path(filename).stem
+    """시방서/KEC 파일명에서 KH 코드, 규격 코드(I24000/KEC2026), 개정년월, 문서 제목 추출."""
+    import unicodedata
+    stem = unicodedata.normalize("NFC", Path(filename).stem)
+
+    # 한국전기설비규정(KEC) 전용 파싱
+    if "한국전기설비규정" in stem or "KEC" in stem.upper():
+        yr_m = re.search(r"(20\d{2})", stem)
+        yr = yr_m.group(1) if yr_m else "2026"
+        notice_m = re.search(r"제\s*(\d{4}-\d+호)", stem)
+        notice_str = f" (제{notice_m.group(1)})" if notice_m else ""
+        return {
+            "kh_code": f"KEC_{yr}",
+            "spec_code": f"KEC{yr}",
+            "rev_date": f"{yr}0105",
+            "title": f"{yr}년 한국전기설비규정(KEC) 전문{notice_str}",
+        }
+
     kh_m = _RE_KH_CODE.search(stem)
     kh_code = kh_m.group(1).upper() if kh_m else ""
 
@@ -99,7 +117,7 @@ def strip_spec_boilerplate(raw_text: str, page_no: int = 1, total_pages: int = 1
             continue
         if ln == "대외비":
             continue
-        if _RE_PAGE_FRAC.fullmatch(ln):
+        if _RE_PAGE_FRAC.fullmatch(ln) or _RE_DASH_PAGE.fullmatch(ln):
             continue
         if any(
             hint in ln
@@ -128,7 +146,7 @@ def classify_spec_page(clean_text: str, page_no: int, total_pages: int, img_rati
     if page_no == 1 and (len(txt) < 220 or "글로벌" in txt):
         return "cover"
     head_120 = txt[:120]
-    if "- 목 차 -" in head_120 or "목 차" in head_120 or txt.count("....") >= 3:
+    if "- 목 차 -" in head_120 or "목 차" in head_120 or txt.count("....") >= 3 or txt.count("····") >= 3:
         return "toc"
     if "개정 전" in txt and "개정 후" in txt:
         return "history"
@@ -147,14 +165,23 @@ def extract_page_headings(clean_text: str) -> list[dict[str, Any]]:
     seen: set[tuple[str, str]] = set()
     for raw_ln in (clean_text or "").splitlines():
         ln = raw_ln.strip()
-        if not ln or _RE_TOC_DOTS.search(ln) or "...." in ln:
+        if not ln or _RE_TOC_DOTS.search(ln) or "...." in ln or "····" in ln:
             continue
         m = _RE_HEADING.match(ln)
+        is_kec_sec = False
+        if not m:
+            m = _RE_KEC_CHAPTER.match(ln)
+        if not m:
+            m = _RE_KEC_HEADING.match(ln)
+            is_kec_sec = m is not None
         if not m:
             continue
         sec_no = m.group(1).strip()
         title = m.group(2).strip()
         if len(title) > 80 or len(title) < 2:
+            continue
+        # KEC 표 내 순수 숫자 행(`144 207 325`) 오탐 방지: 한글 또는 영문 1자 이상 필수
+        if is_kec_sec and not re.search(r"[가-힣A-Za-z]", title):
             continue
         # 개정 이력 표의 날짜/숫자 항목 오탐 방지 (`1. ‘표지’` 등 인용부호 시작 제외)
         if title[0] in {"'", '"', "‘", "“"}:

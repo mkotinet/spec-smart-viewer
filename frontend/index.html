@@ -7,21 +7,22 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>시방서 스마트 뷰어 · NRD-K2</title>
+  <title>시방서 · KEC 스마트 뷰어</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/style.css?v=1.1.0">
+  <link rel="stylesheet" href="/static/style.css?v=1.2.0">
 </head>
 <body data-theme="dark">
   <!-- 상단 통합 검색 및 제어 바 -->
-  <header class="topbar" id="topbar">
+  <header class="topbar hidden" id="topbar">
     <div class="topbar-row topbar-brand-row">
       <div class="brand-group">
-        <span class="brand-badge">SPEC</span>
+        <button type="button" class="btn-pill btn-hub-back" id="btnBackToHub" title="시방서 / KEC 선택 화면으로 돌아가기">🏠 선택</button>
+        <span class="brand-badge" id="brandBadge">SPEC</span>
         <div class="brand-titles">
-          <h1 class="brand-title">시방서 스마트 뷰어</h1>
-          <span class="brand-sub" id="metaBadge">NRD-K2 제어(설비) · 인덱스 확인 중…</span>
+          <h1 class="brand-title" id="brandTitle">시방서 스마트 뷰어</h1>
+          <span class="brand-sub" id="metaBadge">인덱스 확인 중…</span>
         </div>
       </div>
 
@@ -39,7 +40,7 @@
         <button type="button" class="btn-pill btn-collapse-toggle" id="btnToggleTopbar" title="상단 메뉴바 접기/펼치기 (Alt+H)" aria-label="상단 메뉴바 접기">▲ 메뉴 접기</button>
         <button type="button" class="btn-pill btn-fullscreen-toggle" id="btnFullscreen" title="전체 화면 보기 (Alt+F)" aria-label="전체 화면 보기">⛶ 전체창</button>
         <button type="button" class="btn-icon" id="btnInstallPwa" title="앱 설치 안내">앱 설치</button>
-        <button type="button" class="btn-icon" id="btnWhatsNew" title="버전 및 새 기능">v1.1.0</button>
+        <button type="button" class="btn-icon" id="btnWhatsNew" title="버전 및 새 기능">v1.2.0</button>
         <button type="button" class="btn-icon" id="btnTheme" title="테마 전환" aria-label="테마 전환">테마</button>
         <button type="button" class="btn-icon hidden" id="btnAdminMenu">관리</button>
         <span class="user-pill hidden" id="userBadge"></span>
@@ -112,8 +113,53 @@
     </div>
   </header>
 
+  <!-- 로그인 직후 문서 선택 허브 페이지 (시방서 vs 한국전기설비규정 KEC) -->
+  <section class="collection-hub hidden" id="collectionHub" aria-label="문서 종류 선택">
+    <div class="hub-shell">
+      <header class="hub-topbar">
+        <div class="hub-brand">
+          <span class="brand-badge">DOCS</span>
+          <div>
+            <h1 class="hub-title">스마트 기술문서 뷰어</h1>
+            <p class="hub-sub">열람할 문서 시스템을 선택하세요</p>
+          </div>
+        </div>
+        <div class="hub-actions">
+          <button type="button" class="btn-icon" id="btnHubTheme" title="테마 전환">테마</button>
+          <button type="button" class="btn-icon hidden" id="btnHubAdmin">관리</button>
+          <span class="user-pill" id="hubUserBadge"></span>
+          <button type="button" class="btn-ghost" id="btnHubLogout">로그아웃</button>
+        </div>
+      </header>
+
+      <div class="hub-cards" id="hubCards">
+        <button type="button" class="hub-card hub-card-spec" data-collection="spec" id="btnSelectSpec">
+          <div class="hub-card-top">
+            <span class="hub-card-icon" aria-hidden="true">📘</span>
+            <span class="hub-card-badge">SPEC</span>
+          </div>
+          <h2 class="hub-card-title">NRD-K2 제어(설비) 시방서</h2>
+          <p class="hub-card-desc">제어·계장·전선관·케이블·AIR LINE 시방서 8권 통합 검색, 다색 하이라이트 및 Google Drive 자동 동기화</p>
+          <div class="hub-card-stats" id="hubStatsSpec">불러오는 중…</div>
+          <div class="hub-card-cta">시방서 열기 →</div>
+        </button>
+
+        <button type="button" class="hub-card hub-card-kec" data-collection="kec" id="btnSelectKec">
+          <div class="hub-card-top">
+            <span class="hub-card-icon" aria-hidden="true">⚡</span>
+            <span class="hub-card-badge badge-kec">KEC 2026</span>
+          </div>
+          <h2 class="hub-card-title">한국전기설비규정 (KEC)</h2>
+          <p class="hub-card-desc">2026년 일부개정 전문 · 제2025-227호 (전기자동차 충전시설) 전 조항 다중 키워드 검색 및 정밀 뷰어</p>
+          <div class="hub-card-stats" id="hubStatsKec">불러오는 중…</div>
+          <div class="hub-card-cta">한국전기설비규정 열기 →</div>
+        </button>
+      </div>
+    </div>
+  </section>
+
   <!-- 메인 작업 영역 -->
-  <main class="app-main" id="appMain">
+  <main class="app-main hidden" id="appMain">
     <!-- 냉부팅 / 초기 동기화 알림 배너 -->
     <div class="sync-banner hidden" id="syncBanner">
       <span>아직 시방서 인덱스가 생성되지 않았습니다. 워커가 Google Drive 시방서를 자동 수집 중이거나 관리자 동기화가 필요합니다.</span>
@@ -227,14 +273,14 @@
     </section>
   </main>
 
-  <!-- 로그인 오버레이 -->
-  <div class="login-overlay hidden" id="loginOverlay" role="dialog" aria-modal="true" aria-labelledby="loginHeading">
+  <!-- 로그인 오버레이 (최초 진입 시 기본 표시) -->
+  <div class="login-overlay" id="loginOverlay" role="dialog" aria-modal="true" aria-labelledby="loginHeading">
     <form class="login-card" id="loginForm">
       <div class="login-brand">
-        <span class="brand-badge">SPEC</span>
-        <h2 id="loginHeading">시방서 스마트 뷰어</h2>
+        <span class="brand-badge">SPEC · KEC</span>
+        <h2 id="loginHeading">스마트 기술문서 뷰어</h2>
       </div>
-      <p class="login-desc">NRD-K2 제어(설비) 시방서 열람 및 다중 키워드 검색을 위해 로그인하세요.</p>
+      <p class="login-desc">NRD-K2 시방서 및 2026 한국전기설비규정(KEC) 열람을 위해 로그인하세요.</p>
       <label class="field-label" for="loginUser">아이디</label>
       <input type="text" id="loginUser" required autocomplete="username" placeholder="아이디 입력">
       <label class="field-label" for="loginPass">비밀번호</label>
@@ -370,6 +416,6 @@
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=1.1.0"></script>
+  <script src="/static/app.js?v=1.2.0"></script>
 </body>
 </html>

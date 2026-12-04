@@ -83,9 +83,9 @@ def state_conn() -> Iterator[sqlite3.Connection]:
 
 
 @contextmanager
-def specs_conn() -> Iterator[sqlite3.Connection]:
-    """시방서 인덱스 DB 순수 읽기 전용 커넥션 (DELETE 저널 전제, -wal/-shm 생성 원천 차단)."""
-    path = get_db_path()
+def specs_conn(collection: str = "spec") -> Iterator[sqlite3.Connection]:
+    """컬렉션(spec/kec) 인덱스 DB 순수 읽기 전용 커넥션 (DELETE 저널 전제, -wal/-shm 생성 원천 차단)."""
+    path = get_db_path(collection)
     if not path.is_file():
         init_specs_db(path)
     uri = f"{path.resolve().as_uri()}?mode=ro"

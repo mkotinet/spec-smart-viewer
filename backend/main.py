@@ -42,13 +42,14 @@ _sync_lock = threading.Lock()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_state_db()
-    db_path = config.get_db_path()
-    if db_path.exists():
-        try:
-            with db.specs_write_conn(db_path) as conn:
-                db.ensure_specs_migrations(conn)
-        except sqlite3.Error:
-            pass
+    for col in config.ALLOWED_COLLECTIONS:
+        db_path = config.get_db_path(col)
+        if db_path.exists():
+            try:
+                with db.specs_write_conn(db_path) as conn:
+                    db.ensure_specs_migrations(conn)
+            except sqlite3.Error:
+                pass
     yield
 
 
@@ -129,6 +130,13 @@ def _validate_id(value: str, label: str = "ID") -> str:
     if not SAFE_ID_RE.match(value or ""):
         raise HTTPException(status_code=400, detail=f"잘못된 {label} 형식입니다.")
     return value
+
+
+def _resolve_collection(collection: str | None) -> str:
+    try:
+        return config.normalize_collection(collection)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
 
 
 def require_user(request: Request) -> dict[str, Any]:
@@ -282,21 +290,25 @@ def get_version():
 
 @app.get("/api/healthz")
 def healthz():
-    db_path = config.get_db_path()
-    specs_exists = db_path.exists()
-    pages_count = 0
-    if specs_exists:
-        try:
-            with db.specs_conn() as conn:
-                row = conn.execute("SELECT COUNT(*) FROM pages").fetchone()
-                pages_count = int(row[0]) if row else 0
-        except sqlite3.Error:
-            specs_exists = False
+    col_stats: dict[str, dict[str, Any]] = {}
+    for col in config.ALLOWED_COLLECTIONS:
+        db_path = config.get_db_path(col)
+        exists = db_path.exists()
+        cnt = 0
+        if exists:
+            try:
+                with db.specs_conn(col) as conn:
+                    row = conn.execute("SELECT COUNT(*) FROM pages").fetchone()
+                    cnt = int(row[0]) if row else 0
+            except sqlite3.Error:
+                exists = False
+        col_stats[col] = {"db_exists": exists, "pages_count": cnt}
     return {
         "status": "ok",
         "kst": config.now_kst_iso(),
-        "specs_db_exists": specs_exists,
-        "pages_count": pages_count,
+        "specs_db_exists": col_stats["spec"]["db_exists"],
+        "pages_count": col_stats["spec"]["pages_count"],
+        "collections": col_stats,
     }
 
 
@@ -360,18 +372,42 @@ def me(user: dict[str, Any] = Depends(require_user)):
     }
 
 
-# ── Spec Browsing & Search Routes ──────────────────────────────────────────
+# ── Spec & KEC Browsing & Search Routes ────────────────────────────────────
 
 
-def _specs_ready() -> bool:
-    return config.get_db_path().exists()
+COLLECTION_CATALOG = (
+    {
+        "id": "spec",
+        "badge": "SPEC",
+        "title": "NRD-K2 제어(설비) 시방서",
+        "subtitle": "제어·계장·전선관·케이블·AIR LINE 시방서 8권 통합 검색",
+        "description": "다중 키워드 조합(AND/OR/NOT/정확구문), 장표 내 다색 하이라이트, 목차(TOC) 트리 및 Google Drive 자동 동기화",
+    },
+    {
+        "id": "kec",
+        "badge": "KEC",
+        "title": "한국전기설비규정 (KEC 2026)",
+        "subtitle": "2026년 일부개정 전문 · 제2025-227호 (전기자동차 충전시설)",
+        "description": "공통사항·저압·고압·특고압·전기철도·분산형전원·발전설비 전 조항 초고속 검색, 조항 목차 및 정밀 뷰어",
+    },
+)
 
 
-@app.get("/api/meta")
-def get_meta(_user: dict[str, Any] = Depends(require_user)):
-    if not _specs_ready():
-        return {"db_ready": False, "meta": {}, "total_docs": 0, "total_pages": 0, "total_ocr_pages": 0}
-    with db.specs_conn() as conn:
+def _specs_ready(collection: str = "spec") -> bool:
+    return config.get_db_path(collection).exists()
+
+
+def _collection_summary(col: str) -> dict[str, Any]:
+    if not _specs_ready(col):
+        return {
+            "db_ready": False,
+            "meta": {},
+            "total_docs": 0,
+            "total_pages": 0,
+            "total_ocr_pages": 0,
+            "total_headings": 0,
+        }
+    with db.specs_conn(col) as conn:
         meta = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM meta").fetchall()}
         counts = conn.execute(
             """
@@ -392,11 +428,35 @@ def get_meta(_user: dict[str, Any] = Depends(require_user)):
     }
 
 
+@app.get("/api/collections")
+def list_collections(_user: dict[str, Any] = Depends(require_user)):
+    items = []
+    for entry in COLLECTION_CATALOG:
+        stats = _collection_summary(entry["id"])
+        items.append({**entry, **stats})
+    return {"items": items, "kst": config.now_kst_iso()}
+
+
+@app.get("/api/meta")
+def get_meta(
+    collection: str = Query(default="spec"),
+    _user: dict[str, Any] = Depends(require_user),
+):
+    col = _resolve_collection(collection)
+    summary = _collection_summary(col)
+    summary["collection"] = col
+    return summary
+
+
 @app.get("/api/docs")
-def list_docs(_user: dict[str, Any] = Depends(require_user)):
-    if not _specs_ready():
-        return {"items": [], "db_ready": False}
-    with db.specs_conn() as conn:
+def list_docs(
+    collection: str = Query(default="spec"),
+    _user: dict[str, Any] = Depends(require_user),
+):
+    col = _resolve_collection(collection)
+    if not _specs_ready(col):
+        return {"items": [], "db_ready": False, "collection": col}
+    with db.specs_conn(col) as conn:
         rows = conn.execute(
             """
             SELECT doc_id, kh_code, spec_code, title, rev_date, source_file, sha256,
@@ -405,16 +465,18 @@ def list_docs(_user: dict[str, Any] = Depends(require_user)):
             ORDER BY spec_code ASC, doc_id ASC
             """
         ).fetchall()
-    return {"items": [dict(r) for r in rows], "db_ready": True}
+    return {"items": [dict(r) for r in rows], "db_ready": True, "collection": col}
 
 
 @app.get("/api/toc")
 def get_toc(
     doc_id: str = Query(default=""),
+    collection: str = Query(default="spec"),
     _user: dict[str, Any] = Depends(require_user),
 ):
-    if not _specs_ready():
-        return {"items": []}
+    col = _resolve_collection(collection)
+    if not _specs_ready(col):
+        return {"items": [], "collection": col}
     clauses: list[str] = []
     params: list[Any] = []
     if doc_id.strip():
@@ -422,7 +484,7 @@ def get_toc(
         clauses.append("s.doc_id = ?")
         params.append(doc_id.strip())
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    with db.specs_conn() as conn:
+    with db.specs_conn(col) as conn:
         rows = conn.execute(
             f"""
             SELECT s.id, s.doc_id, d.spec_code, s.section_no, s.title, s.code_ref,
@@ -434,7 +496,7 @@ def get_toc(
             """,
             params,
         ).fetchall()
-    return {"items": [dict(r) for r in rows]}
+    return {"items": [dict(r) for r in rows], "collection": col}
 
 
 @app.get("/api/pages")
@@ -445,12 +507,14 @@ def search_spec_pages(
     body_only: bool = Query(default=False),
     scope: str = Query(default="page"),
     fav_only: bool = Query(default=False),
+    collection: str = Query(default="spec"),
     page: int = Query(default=1, ge=1, le=5000),
     limit: int = Query(default=40, ge=1, le=200),
     user: dict[str, Any] = Depends(require_user),
 ):
-    if not _specs_ready():
-        return {"total": 0, "page": page, "limit": limit, "terms": [], "items": [], "db_ready": False}
+    col = _resolve_collection(collection)
+    if not _specs_ready(col):
+        return {"total": 0, "page": page, "limit": limit, "terms": [], "items": [], "db_ready": False, "collection": col}
 
     parsed_doc_ids = []
     if doc_ids.strip():
@@ -473,7 +537,7 @@ def search_spec_pages(
             ).fetchall()
         page_ids_filter = {r["page_id"] for r in fav_rows}
 
-    with db.specs_conn() as conn:
+    with db.specs_conn(col) as conn:
         result = search_parser.search_pages(
             conn,
             q=q,
@@ -486,6 +550,7 @@ def search_spec_pages(
             limit=limit,
         )
     result["db_ready"] = True
+    result["collection"] = col
     return result
 
 
@@ -493,13 +558,15 @@ def search_spec_pages(
 def get_page_detail(
     page_id: str,
     q: str = Query(default="", max_length=400),
+    collection: str = Query(default="spec"),
     user: dict[str, Any] = Depends(require_user),
 ):
+    col = _resolve_collection(collection)
     _validate_id(page_id, "페이지 ID")
-    if not _specs_ready():
-        raise HTTPException(status_code=404, detail="시방서 인덱스가 아직 준비되지 않았습니다.")
+    if not _specs_ready(col):
+        raise HTTPException(status_code=404, detail="문서 인덱스가 아직 준비되지 않았습니다.")
 
-    with db.specs_conn() as conn:
+    with db.specs_conn(col) as conn:
         row = conn.execute(
             """
             SELECT p.page_id, p.doc_id, p.page_no, p.total_pages, p.page_type,
@@ -562,6 +629,7 @@ def get_page_detail(
         ).fetchall()
 
     return {
+        "collection": col,
         "page_id": row["page_id"],
         "doc_id": row["doc_id"],
         "kh_code": row["kh_code"],
@@ -604,18 +672,20 @@ def _serve_page_asset(
     ext: str,
     media_type: str,
     v: str,
+    collection: str = "spec",
     inline_pdf: bool = False,
 ) -> FileResponse:
+    col = _resolve_collection(collection)
     _validate_id(page_id, "페이지 ID")
-    data_dir = config.get_data_dir().resolve()
+    data_dir = config.get_collection_dir(col).resolve()
     target = (data_dir / folder / f"{page_id}.{ext}").resolve()
     if target.parent != (data_dir / folder).resolve() or not target.is_file():
         raise HTTPException(status_code=404, detail="요청한 장표 자산을 찾을 수 없습니다.")
 
     page_sha = ""
-    if _specs_ready():
+    if _specs_ready(col):
         try:
-            with db.specs_conn() as conn:
+            with db.specs_conn(col) as conn:
                 r = conn.execute("SELECT sha256 FROM pages WHERE page_id = ?", (page_id,)).fetchone()
                 if r:
                     page_sha = r["sha256"] or ""
@@ -638,47 +708,54 @@ def _serve_page_asset(
 def get_page_thumb(
     page_id: str,
     v: str = Query(default=""),
+    collection: str = Query(default="spec"),
     _user: dict[str, Any] = Depends(require_user),
 ):
-    return _serve_page_asset(page_id, "thumbs", "webp", "image/webp", v)
+    return _serve_page_asset(page_id, "thumbs", "webp", "image/webp", v, collection=collection)
 
 
 @app.get("/api/pages/{page_id}/preview.webp")
 def get_page_preview(
     page_id: str,
     v: str = Query(default=""),
+    collection: str = Query(default="spec"),
     _user: dict[str, Any] = Depends(require_user),
 ):
-    return _serve_page_asset(page_id, "previews", "webp", "image/webp", v)
+    return _serve_page_asset(page_id, "previews", "webp", "image/webp", v, collection=collection)
 
 
 @app.get("/api/pages/{page_id}/pdf")
 def get_page_pdf(
     page_id: str,
     v: str = Query(default=""),
+    collection: str = Query(default="spec"),
     _user: dict[str, Any] = Depends(require_user),
 ):
-    return _serve_page_asset(page_id, "pdfs", "pdf", "application/pdf", v, inline_pdf=True)
+    return _serve_page_asset(page_id, "pdfs", "pdf", "application/pdf", v, collection=collection, inline_pdf=True)
 
 
 # ── Favorites & Pins ───────────────────────────────────────────────────────
 
 
 @app.get("/api/favorites")
-def list_favorites(user: dict[str, Any] = Depends(require_user)):
+def list_favorites(
+    collection: str = Query(default="spec"),
+    user: dict[str, Any] = Depends(require_user),
+):
+    col = _resolve_collection(collection)
     with db.state_conn() as sconn:
         favs = sconn.execute(
             "SELECT page_id, note, created_at FROM favorites WHERE username = ? ORDER BY created_at DESC",
             (user["username"],),
         ).fetchall()
     if not favs:
-        return {"items": []}
+        return {"items": [], "collection": col}
 
     page_meta: dict[str, dict[str, Any]] = {}
-    if _specs_ready():
+    if _specs_ready(col):
         ids = [f["page_id"] for f in favs]
         placeholders = ",".join("?" for _ in ids)
-        with db.specs_conn() as conn:
+        with db.specs_conn(col) as conn:
             rows = conn.execute(
                 f"""
                 SELECT p.page_id, p.doc_id, p.page_no, p.total_pages, p.page_type,
@@ -693,23 +770,26 @@ def list_favorites(user: dict[str, Any] = Depends(require_user)):
 
     items = []
     for f in favs:
+        if f["page_id"] not in page_meta:
+            continue
         item = {"page_id": f["page_id"], "note": f["note"], "created_at": f["created_at"]}
-        if f["page_id"] in page_meta:
-            item.update(page_meta[f["page_id"]])
-            item["v"] = (page_meta[f["page_id"]].get("sha256") or "")[:12]
+        item.update(page_meta[f["page_id"]])
+        item["v"] = (page_meta[f["page_id"]].get("sha256") or "")[:12]
         items.append(item)
-    return {"items": items}
+    return {"items": items, "collection": col}
 
 
 @app.post("/api/favorites/{page_id}")
 def add_favorite(
     page_id: str,
     payload: FavoriteReq,
+    collection: str = Query(default="spec"),
     user: dict[str, Any] = Depends(require_user),
 ):
+    col = _resolve_collection(collection)
     _validate_id(page_id, "페이지 ID")
-    if _specs_ready():
-        with db.specs_conn() as conn:
+    if _specs_ready(col):
+        with db.specs_conn(col) as conn:
             exists = conn.execute("SELECT 1 FROM pages WHERE page_id = ?", (page_id,)).fetchone()
             if not exists:
                 raise HTTPException(status_code=404, detail="페이지를 찾을 수 없습니다.")
@@ -722,7 +802,7 @@ def add_favorite(
             """,
             (user["username"], page_id, payload.note.strip(), config.now_kst_iso()),
         )
-    return {"status": "ok", "page_id": page_id}
+    return {"status": "ok", "page_id": page_id, "collection": col}
 
 
 @app.delete("/api/favorites/{page_id}")
@@ -741,11 +821,13 @@ def create_pin(
     page_id: str,
     payload: PinReq,
     request: Request,
+    collection: str = Query(default="spec"),
     user: dict[str, Any] = Depends(require_user),
 ):
+    col = _resolve_collection(collection)
     _validate_id(page_id, "페이지 ID")
-    if _specs_ready():
-        with db.specs_conn() as conn:
+    if _specs_ready(col):
+        with db.specs_conn(col) as conn:
             if not conn.execute("SELECT 1 FROM pages WHERE page_id = ?", (page_id,)).fetchone():
                 raise HTTPException(status_code=404, detail="페이지를 찾을 수 없습니다.")
 
@@ -930,7 +1012,7 @@ def _validate_tar_member(member: tarfile.TarInfo) -> Path:
     return Path(*parts)
 
 
-def _extract_sync_bundle(tar_path: Path, data_dir: Path) -> dict[str, Any]:
+def _extract_sync_bundle(tar_path: Path, data_dir: Path, merge: bool = False) -> dict[str, Any]:
     stage_dir = data_dir / ".sync_stage"
     if stage_dir.exists():
         shutil.rmtree(stage_dir, ignore_errors=True)
@@ -961,50 +1043,62 @@ def _extract_sync_bundle(tar_path: Path, data_dir: Path) -> dict[str, Any]:
                     extracted_files += 1
 
         staged_db = stage_dir / "specs.db"
-        if not staged_db.is_file():
+        pages_count = 0
+        if not merge and not staged_db.is_file():
             raise HTTPException(status_code=400, detail="번들에 specs.db가 포함되어 있지 않습니다.")
 
-        # 무결성 및 페이지 수 확인
-        try:
-            check_conn = sqlite3.connect(f"file:{staged_db}?mode=ro", uri=True)
-            pages_count = int(check_conn.execute("SELECT COUNT(*) FROM pages").fetchone()[0])
-            check_conn.close()
-        except sqlite3.Error as err:
-            raise HTTPException(status_code=400, detail=f"specs.db 검증 실패: {err}") from err
+        if staged_db.is_file():
+            try:
+                check_conn = sqlite3.connect(f"file:{staged_db}?mode=ro", uri=True)
+                pages_count = int(check_conn.execute("SELECT COUNT(*) FROM pages").fetchone()[0])
+                check_conn.close()
+            except sqlite3.Error as err:
+                raise HTTPException(status_code=400, detail=f"specs.db 검증 실패: {err}") from err
 
-        # 자산 디렉토리 원자적/안전 교체
+        # 자산 디렉토리 원자적 교체 또는 병합(대용량 청크 업로드 지원)
         for folder in ("thumbs", "previews", "pdfs"):
             staged_sub = stage_dir / folder
             target_sub = data_dir / folder
             if staged_sub.is_dir():
-                old_sub = data_dir / f".{folder}.old"
-                if old_sub.exists():
-                    shutil.rmtree(old_sub, ignore_errors=True)
-                if target_sub.exists():
-                    os.replace(target_sub, old_sub)
-                os.replace(staged_sub, target_sub)
-                if old_sub.exists():
-                    shutil.rmtree(old_sub, ignore_errors=True)
+                if merge:
+                    target_sub.mkdir(parents=True, exist_ok=True)
+                    for item in staged_sub.iterdir():
+                        if item.is_file():
+                            os.replace(item, target_sub / item.name)
+                else:
+                    old_sub = data_dir / f".{folder}.old"
+                    if old_sub.exists():
+                        shutil.rmtree(old_sub, ignore_errors=True)
+                    if target_sub.exists():
+                        os.replace(target_sub, old_sub)
+                    os.replace(staged_sub, target_sub)
+                    if old_sub.exists():
+                        shutil.rmtree(old_sub, ignore_errors=True)
             else:
                 target_sub.mkdir(parents=True, exist_ok=True)
 
-        # DB 교체 (DELETE journal 모드이므로 os.replace만으로 안전 교체 가능)
-        live_db = data_dir / "specs.db"
-        tmp_db = data_dir / ".specs.db.incoming"
-        shutil.copy2(staged_db, tmp_db)
-        os.replace(tmp_db, live_db)
-        for suffix in ("-wal", "-shm", "-journal"):
-            side = data_dir / f"specs.db{suffix}"
-            if side.exists():
-                side.unlink()
+        if staged_db.is_file():
+            live_db = data_dir / "specs.db"
+            tmp_db = data_dir / ".specs.db.incoming"
+            shutil.copy2(staged_db, tmp_db)
+            os.replace(tmp_db, live_db)
+            for suffix in ("-wal", "-shm", "-journal"):
+                side = data_dir / f"specs.db{suffix}"
+                if side.exists():
+                    side.unlink()
 
-        return {"pages_count": pages_count, "extracted_files": extracted_files}
+        return {"pages_count": pages_count, "extracted_files": extracted_files, "merge": merge}
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 @app.post("/api/admin/sync")
-async def receive_sync_bundle(request: Request):
+async def receive_sync_bundle(
+    request: Request,
+    collection: str = Query(default="spec"),
+    merge: bool = Query(default=False),
+):
+    col = _resolve_collection(collection)
     expected = config.get_sync_token()
     if not expected:
         raise HTTPException(status_code=503, detail="SYNC_TOKEN이 설정되지 않았습니다.")
@@ -1012,7 +1106,7 @@ async def receive_sync_bundle(request: Request):
     if not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(status_code=403, detail="유효하지 않은 동기화 토큰입니다.")
 
-    data_dir = config.get_data_dir()
+    data_dir = config.get_collection_dir(col)
     if not _sync_lock.acquire(blocking=False):
         raise HTTPException(status_code=409, detail="다른 동기화 번들 반영이 진행 중입니다.")
 
@@ -1028,12 +1122,12 @@ async def receive_sync_bundle(request: Request):
                 tf.write(chunk)
 
         try:
-            result = _extract_sync_bundle(tmp_tar, data_dir)
+            result = _extract_sync_bundle(tmp_tar, data_dir, merge=merge)
         except tarfile.TarError as err:
             raise HTTPException(status_code=400, detail=f"유효하지 않은 tar.gz 형식: {err}") from err
 
-        db.record_audit("sync-bundle", "SYNC_APPLIED", "specs.db", _client_ip(request), _user_agent(request), json.dumps(result))
-        return {"status": "ok", "kst": config.now_kst_iso(), **result}
+        db.record_audit("sync-bundle", "SYNC_APPLIED", f"{col}/specs.db", _client_ip(request), _user_agent(request), json.dumps(result))
+        return {"status": "ok", "collection": col, "kst": config.now_kst_iso(), **result}
     finally:
         if tmp_tar and tmp_tar.exists():
             tmp_tar.unlink(missing_ok=True)

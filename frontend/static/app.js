@@ -6,6 +6,7 @@
   // ── State ──
   const state = {
     user: null,
+    collection: null, // null (허브 선택화면) | "spec" | "kec"
     docs: [],
     selectedDocIds: new Set(),
     query: "",
@@ -123,7 +124,11 @@
 
   function showLoginOverlay() {
     state.user = null;
+    state.collection = null;
     $("loginOverlay").classList.remove("hidden");
+    $("collectionHub").classList.add("hidden");
+    $("topbar").classList.add("hidden");
+    $("appMain").classList.add("hidden");
     $("userBadge").classList.add("hidden");
     $("btnLogout").classList.add("hidden");
     $("btnAdminMenu").classList.add("hidden");
@@ -133,10 +138,63 @@
     state.user = user;
     $("loginOverlay").classList.add("hidden");
     $("loginError").classList.add("hidden");
-    $("userBadge").textContent = `${user.username} (${user.role})`;
+    const badgeTxt = `${user.username} (${user.role})`;
+    $("userBadge").textContent = badgeTxt;
     $("userBadge").classList.remove("hidden");
     $("btnLogout").classList.remove("hidden");
     $("btnAdminMenu").classList.toggle("hidden", user.role !== "admin");
+    if ($("hubUserBadge")) $("hubUserBadge").textContent = badgeTxt;
+    if ($("btnHubAdmin")) $("btnHubAdmin").classList.toggle("hidden", user.role !== "admin");
+  }
+
+  async function showCollectionHub() {
+    state.collection = null;
+    if (state.isFullscreen) toggleFullscreen(false);
+    $("topbar").classList.add("hidden");
+    $("appMain").classList.add("hidden");
+    $("collectionHub").classList.remove("hidden");
+    try {
+      const res = await apiFetch("/api/collections");
+      if (!res.ok) return;
+      const data = await res.json();
+      for (const item of data.items || []) {
+        const el = item.id === "kec" ? $("hubStatsKec") : $("hubStatsSpec");
+        if (!el) continue;
+        if (item.db_ready) {
+          el.textContent = `${item.total_docs}권 · ${item.total_pages.toLocaleString()}장 · 조항 ${item.total_headings.toLocaleString()}건`;
+        } else {
+          el.textContent = "인덱스 준비 중…";
+        }
+      }
+    } catch (_err) {
+      // ignore transient error
+    }
+  }
+
+  async function selectCollection(col) {
+    state.collection = col === "kec" ? "kec" : "spec";
+    state.selectedDocIds.clear();
+    state.query = "";
+    state.page = 1;
+    state.activePage = null;
+    $("searchInput").value = "";
+    updateClearButton();
+    renderKeywordChips();
+
+    const isKec = state.collection === "kec";
+    $("brandBadge").textContent = isKec ? "KEC" : "SPEC";
+    $("brandTitle").textContent = isKec ? "한국전기설비규정 (KEC)" : "시방서 스마트 뷰어";
+    $("searchInput").placeholder = isKec
+      ? 'KEC 다중 키워드 검색: 예) 전기자동차 충전, 접지 -피뢰, (누전차단기 | 배선용차단기), "절연저항"'
+      : '다중 키워드 검색: 예) 차압 보온, (엘보 | Elbow) Fitting, 케이블 -트레이, "최소 100 mm"';
+
+    $("collectionHub").classList.add("hidden");
+    $("topbar").classList.remove("hidden");
+    $("appMain").classList.remove("hidden");
+    setViewMode("grid");
+
+    await loadMetaAndDocs();
+    await Promise.all([runSearch(1), loadFavorites()]);
   }
 
   // ── Theme ──
@@ -227,9 +285,10 @@
 
   // ── Bootstrap Data (Meta & Docs) ──
   async function loadMetaAndDocs() {
+    const col = state.collection || "spec";
     const [metaRes, docsRes] = await Promise.all([
-      apiFetch("/api/meta"),
-      apiFetch("/api/docs")
+      apiFetch(`/api/meta?collection=${encodeURIComponent(col)}`),
+      apiFetch(`/api/docs?collection=${encodeURIComponent(col)}`)
     ]);
     const meta = await metaRes.json();
     const docsPayload = await docsRes.json();
@@ -238,11 +297,12 @@
     const dbReady = Boolean(meta.db_ready && docsPayload.db_ready);
     $("syncBanner").classList.toggle("hidden", dbReady);
 
+    const prefix = col === "kec" ? "KEC 2026" : "NRD-K2";
     if (dbReady) {
       $("metaBadge").textContent =
-        `NRD-K2 · ${meta.total_docs}권 · ${meta.total_pages}p · OCR ${meta.total_ocr_pages}p`;
+        `${prefix} · ${meta.total_docs}권 · ${meta.total_pages.toLocaleString()}p · 조항 ${(meta.total_headings || 0).toLocaleString()}건`;
     } else {
-      $("metaBadge").textContent = "NRD-K2 · 초기 동기화 대기중";
+      $("metaBadge").textContent = `${prefix} · 초기 동기화 대기중`;
     }
 
     renderDocChips();
@@ -255,7 +315,7 @@
     const allBtn = document.createElement("button");
     allBtn.type = "button";
     allBtn.className = `doc-chip${state.selectedDocIds.size === 0 ? " active" : ""}`;
-    allBtn.textContent = "전체 시방서";
+    allBtn.textContent = state.collection === "kec" ? "전체 KEC 규정" : "전체 시방서";
     allBtn.addEventListener("click", () => {
       state.selectedDocIds.clear();
       renderDocChips();
@@ -290,7 +350,9 @@
     state.scope = $("scopeSelect").value;
     state.pageType = $("pageTypeSelect").value;
 
+    const col = state.collection || "spec";
     const params = new URLSearchParams({
+      collection: col,
       q: state.query,
       scope: state.scope,
       page_type: state.pageType,
@@ -356,7 +418,8 @@
       const isActive = state.activePage && state.activePage.page_id === item.page_id;
       card.className = `page-card${isActive ? " selected" : ""}`;
 
-      const thumbUrl = `/api/pages/${encodeURIComponent(item.page_id)}/thumb.webp?v=${encodeURIComponent(item.v || "")}`;
+      const col = encodeURIComponent(state.collection || "spec");
+      const thumbUrl = `/api/pages/${encodeURIComponent(item.page_id)}/thumb.webp?collection=${col}&v=${encodeURIComponent(item.v || "")}`;
       const ocrBadge = item.ocr_status === "ocr_done" ? '<span class="badge-ocr">OCR</span>' : "";
       const secText = item.section_no ? `${item.section_no} ${item.section_title || ""}`.trim() : (item.section_title || "본문");
 
@@ -526,7 +589,8 @@
   // ── Page Detail, Highlight Overlay, TOC, Text Inspector ──
   async function openPageDetail(pageId, mobileOpenStage = false) {
     if (!pageId) return;
-    const params = new URLSearchParams();
+    const col = state.collection || "spec";
+    const params = new URLSearchParams({ collection: col });
     if (state.query) params.set("q", state.query);
 
     const res = await apiFetch(`/api/pages/${encodeURIComponent(pageId)}?${params.toString()}`);
@@ -563,9 +627,10 @@
     $("btnFavToggle").textContent = detail.is_favorite ? "★ 즐겨찾기" : "☆ 즐겨찾기";
 
     // Single PDF link
+    const colQ = encodeURIComponent(state.collection || "spec");
     const pdfBtn = $("btnOpenPdf");
     if (detail.has_pdf) {
-      pdfBtn.href = `/api/pages/${encodeURIComponent(detail.page_id)}/pdf?v=${encodeURIComponent(detail.v || "")}`;
+      pdfBtn.href = `/api/pages/${encodeURIComponent(detail.page_id)}/pdf?collection=${colQ}&v=${encodeURIComponent(detail.v || "")}`;
       pdfBtn.classList.remove("hidden");
     } else {
       pdfBtn.classList.add("hidden");
@@ -588,7 +653,7 @@
     // Load preview image
     const img = $("previewImg");
     img.onload = () => fitCanvas();
-    img.src = `/api/pages/${encodeURIComponent(detail.page_id)}/preview.webp?v=${encodeURIComponent(detail.v || "")}`;
+    img.src = `/api/pages/${encodeURIComponent(detail.page_id)}/preview.webp?collection=${colQ}&v=${encodeURIComponent(detail.v || "")}`;
 
     renderHighlightBoxes();
     renderPins();
@@ -836,7 +901,8 @@
 
   async function loadFavorites() {
     if (!state.user) return;
-    const res = await apiFetch("/api/favorites");
+    const col = encodeURIComponent(state.collection || "spec");
+    const res = await apiFetch(`/api/favorites?collection=${col}`);
     const data = await res.json();
     const items = data.items || [];
     $("favCount").textContent = String(items.length);
@@ -875,7 +941,8 @@
     const detail = state.activePage;
     if (!detail) return;
     const method = detail.is_favorite ? "DELETE" : "POST";
-    const res = await apiFetch(`/api/favorites/${encodeURIComponent(detail.page_id)}`, {
+    const col = encodeURIComponent(state.collection || "spec");
+    const res = await apiFetch(`/api/favorites/${encodeURIComponent(detail.page_id)}?collection=${col}`, {
       method,
       body: method === "POST" ? JSON.stringify({ note: detail.section_title || "" }) : undefined
     });
@@ -1112,8 +1179,7 @@
       }
       const user = await res.json();
       hideLoginOverlay(user);
-      await loadMetaAndDocs();
-      await Promise.all([runSearch(1), loadFavorites()]);
+      await showCollectionHub();
       await checkAppVersion(false);
     } catch (_err) {
       // 오프라인 복귀 대기
@@ -1232,8 +1298,7 @@
         }
         $("loginPass").value = "";
         hideLoginOverlay(data);
-        await loadMetaAndDocs();
-        await Promise.all([runSearch(1), loadFavorites()]);
+        await showCollectionHub();
         await checkAppVersion(false);
       } catch (_err) {
         $("loginError").textContent = "서버와 연결할 수 없습니다.";
@@ -1245,6 +1310,32 @@
       await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => null);
       showLoginOverlay();
     });
+
+    // Hub Navigation & Collection Switch
+    if ($("btnBackToHub")) {
+      $("btnBackToHub").addEventListener("click", () => showCollectionHub());
+    }
+    if ($("btnSelectSpec")) {
+      $("btnSelectSpec").addEventListener("click", () => selectCollection("spec"));
+    }
+    if ($("btnSelectKec")) {
+      $("btnSelectKec").addEventListener("click", () => selectCollection("kec"));
+    }
+    if ($("btnHubTheme")) {
+      $("btnHubTheme").addEventListener("click", toggleTheme);
+    }
+    if ($("btnHubAdmin")) {
+      $("btnHubAdmin").addEventListener("click", () => {
+        openDialog("adminDialog");
+        loadSyncStatus();
+      });
+    }
+    if ($("btnHubLogout")) {
+      $("btnHubLogout").addEventListener("click", async () => {
+        await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => null);
+        showLoginOverlay();
+      });
+    }
 
     // Search & Filters
     $("searchForm").addEventListener("submit", (e) => {
@@ -1372,7 +1463,8 @@
       if (!state.activePage || !state.pendingPinCoord) return;
       const note = $("pinNoteInput").value.trim();
       if (!note) return;
-      const res = await apiFetch(`/api/pages/${encodeURIComponent(state.activePage.page_id)}/pins`, {
+      const col = encodeURIComponent(state.collection || "spec");
+      const res = await apiFetch(`/api/pages/${encodeURIComponent(state.activePage.page_id)}/pins?collection=${col}`, {
         method: "POST",
         body: JSON.stringify({ x: state.pendingPinCoord.x, y: state.pendingPinCoord.y, note })
       });
