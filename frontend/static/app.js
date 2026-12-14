@@ -1058,11 +1058,14 @@
   }
 
   function updateSheetWidths() {
-    const sheets = $("readerStream").querySelectorAll(".sheet-paper");
-    sheets.forEach((el) => {
+    const wraps = $("readerStream").querySelectorAll(".sheet-wrap");
+    wraps.forEach((wrap) => {
+      const el = wrap.querySelector(".sheet-paper");
+      if (!el) return;
       const natW = Number(el.dataset.w) || 1132;
       const natH = Number(el.dataset.h) || 1600;
       const targetW = computeSheetWidthPx(natW, natH);
+      wrap.style.width = `${targetW}px`;
       el.style.width = `${targetW}px`;
       el.style.aspectRatio = `${natW} / ${natH}`;
     });
@@ -1119,9 +1122,11 @@
       paper.className = `sheet-paper${isCurrent ? " is-current" : ""}`;
       const natW = s.width_px || 1132;
       const natH = s.height_px || 1600;
+      const targetW = computeSheetWidthPx(natW, natH);
+      wrap.style.width = `${targetW}px`;
       paper.dataset.w = String(natW);
       paper.dataset.h = String(natH);
-      paper.style.width = `${computeSheetWidthPx(natW, natH)}px`;
+      paper.style.width = `${targetW}px`;
       paper.style.aspectRatio = `${natW} / ${natH}`;
 
       const img = document.createElement("img");

@@ -1168,7 +1168,6 @@ button:disabled,
   flex-direction: column;
   align-items: center;
   gap: 20px;
-  width: max-content;
   min-width: 100%;
   margin: 0 auto;
 }
@@ -1186,6 +1185,7 @@ button:disabled,
   flex-direction: column;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .sheet-paper {
@@ -1216,7 +1216,18 @@ button:disabled,
   font-variant-numeric: tabular-nums;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.sheet-caption span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .overlay-boxes,
