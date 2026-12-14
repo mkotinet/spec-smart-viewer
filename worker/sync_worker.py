@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +35,7 @@ def now_kst_iso() -> str:
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 STATE_DIR = Path(os.environ.get("WORKER_STATE_DIR", "/app/worker_state"))
 RAW_CACHE_DIR = STATE_DIR / "raw_cache"
+KEC_RAW_CACHE_DIR = STATE_DIR / "kec_raw_cache"
 OCR_CACHE_DIR = STATE_DIR / "ocr_cache"
 RCLONE_CONF_PATH = STATE_DIR / "rclone.conf"
 RCLONE_HASH_PATH = STATE_DIR / ".rclone_env.sha256"
@@ -42,20 +44,70 @@ STATUS_FILE = DATA_DIR / "sync_status.json"
 GDRIVE_REMOTE_PATH = os.environ.get("GDRIVE_REMOTE_PATH", "").strip()
 GDRIVE_ROOT_FOLDER_ID = os.environ.get("GDRIVE_ROOT_FOLDER_ID", "").strip()
 PROJECT_NAME = os.environ.get("PROJECT_NAME", "NRD-K2 제어(설비) 시방서").strip() or "NRD-K2 제어(설비) 시방서"
+GDRIVE_KEC_REMOTE_PATH = os.environ.get("GDRIVE_KEC_REMOTE_PATH", "").strip()
+GDRIVE_KEC_ROOT_FOLDER_ID = os.environ.get("GDRIVE_KEC_ROOT_FOLDER_ID", "").strip()
+KEC_PROJECT_NAME = (
+    os.environ.get("KEC_PROJECT_NAME", "한국전기설비규정 (KEC 2026)").strip()
+    or "한국전기설비규정 (KEC 2026)"
+)
 SYNC_INTERVAL_MIN = max(1, int(os.environ.get("SYNC_INTERVAL_MIN", "15")))
 SYNC_TOKEN = os.environ.get("SYNC_TOKEN", "").strip()
 WORKER_PORT = int(os.environ.get("WORKER_PORT", "8099"))
 ENABLE_OCR = os.environ.get("ENABLE_OCR", "true").strip().lower() not in {"0", "false", "no", "off"}
+KEC_ENABLE_OCR = os.environ.get("KEC_ENABLE_OCR", "false").strip().lower() in {"1", "true", "yes", "on"}
 RCLONE_MAX_DELETE = max(0, int(os.environ.get("RCLONE_MAX_DELETE", "20")))
 MAX_DELETE_RATIO = max(0.0, float(os.environ.get("MAX_DELETE_RATIO", "0.30")))
 N8N_WEBHOOK_URL = os.environ.get("N8N_WEBHOOK_URL", "").strip()
 VIEWER_PUBLIC_URL = os.environ.get("VIEWER_PUBLIC_URL", "").strip()
+
+
+@dataclass(frozen=True)
+class SyncTarget:
+    collection: str
+    label: str
+    remote_path: str
+    root_folder_id: str
+    raw_cache_dir: Path
+    out_dir: Path
+    project_name: str
+    enable_ocr: bool
+
+
+def build_sync_targets() -> list[SyncTarget]:
+    targets = [
+        SyncTarget(
+            collection="spec",
+            label="시방서",
+            remote_path=GDRIVE_REMOTE_PATH,
+            root_folder_id=GDRIVE_ROOT_FOLDER_ID,
+            raw_cache_dir=RAW_CACHE_DIR,
+            out_dir=DATA_DIR,
+            project_name=PROJECT_NAME,
+            enable_ocr=ENABLE_OCR,
+        )
+    ]
+    if GDRIVE_KEC_REMOTE_PATH or GDRIVE_KEC_ROOT_FOLDER_ID:
+        targets.append(
+            SyncTarget(
+                collection="kec",
+                label="KEC",
+                remote_path=GDRIVE_KEC_REMOTE_PATH,
+                root_folder_id=GDRIVE_KEC_ROOT_FOLDER_ID,
+                raw_cache_dir=KEC_RAW_CACHE_DIR,
+                out_dir=DATA_DIR / "kec",
+                project_name=KEC_PROJECT_NAME,
+                enable_ocr=KEC_ENABLE_OCR,
+            )
+        )
+    return targets
+
 
 _sync_lock = threading.Lock()
 _state_lock = threading.Lock()
 _status: dict[str, Any] = {
     "state": "idle",
     "remote_path": GDRIVE_REMOTE_PATH,
+    "kec_remote_path": GDRIVE_KEC_REMOTE_PATH,
     "interval_min": SYNC_INTERVAL_MIN,
     "n8n_configured": bool(N8N_WEBHOOK_URL),
     "last_checked_kst": None,
@@ -63,6 +115,7 @@ _status: dict[str, Any] = {
     "last_reason": None,
     "progress": None,
     "last_result": None,
+    "collections": {},
     "last_error": None,
     "last_alert": None,
 }
@@ -140,22 +193,25 @@ def notify_n8n(event: str, payload: dict[str, Any]) -> dict[str, Any]:
     return res
 
 
-def _run_rclone_sync(conf_path: Path, started_at: str) -> dict[str, Any]:
-    if not GDRIVE_REMOTE_PATH and not GDRIVE_ROOT_FOLDER_ID:
-        raise RuntimeError("GDRIVE_REMOTE_PATH 또는 GDRIVE_ROOT_FOLDER_ID 환경변수가 필요합니다")
+def _run_rclone_sync(conf_path: Path, started_at: str, target: SyncTarget) -> dict[str, Any]:
+    if not target.remote_path and not target.root_folder_id:
+        raise RuntimeError(f"[{target.collection}] GDRIVE_REMOTE_PATH 또는 ROOT_FOLDER_ID 환경변수가 필요합니다")
 
-    remote_arg = GDRIVE_REMOTE_PATH
+    target.raw_cache_dir.mkdir(parents=True, exist_ok=True)
+    remote_arg = target.remote_path
     extra_flags: list[str] = []
-    if GDRIVE_ROOT_FOLDER_ID:
-        remote_name = (GDRIVE_REMOTE_PATH.split(":", 1)[0] if ":" in GDRIVE_REMOTE_PATH else "gdrive_personal").strip()
+    if target.root_folder_id:
+        remote_name = (
+            target.remote_path.split(":", 1)[0] if ":" in target.remote_path else "gdrive_personal"
+        ).strip()
         remote_arg = f"{remote_name}:"
-        extra_flags = ["--drive-root-folder-id", GDRIVE_ROOT_FOLDER_ID]
+        extra_flags = ["--drive-root-folder-id", target.root_folder_id]
 
     max_del_flags = ["--max-delete", str(RCLONE_MAX_DELETE)] if RCLONE_MAX_DELETE > 0 else []
     cmd = [
         "rclone", "sync",
         remote_arg,
-        str(RAW_CACHE_DIR),
+        str(target.raw_cache_dir),
         "--config", str(conf_path),
         *extra_flags,
         "--ignore-case",
@@ -187,40 +243,45 @@ def _run_rclone_sync(conf_path: Path, started_at: str) -> dict[str, Any]:
         if now_t > deadline:
             proc.kill()
             proc.wait()
-            raise RuntimeError("rclone sync 타임아웃 (1800초 초과)")
+            raise RuntimeError(f"[{target.collection}] rclone sync 타임아웃 (1800초 초과)")
         if ("Transferred:" in line or "ETA" in line or "%" in line) and (now_t - last_push >= 2.5):
             last_push = now_t
             _update_status(
                 state="syncing_drive",
-                progress={"phase": f"구글 드라이브 동기화 중: {line[:120]}", "started_at": started_at},
+                progress={
+                    "phase": f"[{target.label}] 구글 드라이브 동기화 중: {line[:120]}",
+                    "collection": target.collection,
+                    "started_at": started_at,
+                },
             )
     rc = proc.wait(timeout=30)
     elapsed = round(time.perf_counter() - t0, 2)
     if rc != 0:
         err_tail = "\n".join(tail_lines[-8:])[:600].strip()
-        raise RuntimeError(f"rclone sync 실패 (exit={rc}): {err_tail}")
+        raise RuntimeError(f"[{target.collection}] rclone sync 실패 (exit={rc}): {err_tail}")
     return {"rclone_elapsed_sec": elapsed}
 
 
-def _run_indexer_subprocess() -> dict[str, Any]:
-    with tempfile.NamedTemporaryFile(prefix="ssv_idx_", suffix=".json", delete=False) as tf:
+def _run_indexer_subprocess(target: SyncTarget) -> dict[str, Any]:
+    target.out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(prefix=f"ssv_idx_{target.collection}_", suffix=".json", delete=False) as tf:
         summary_path = Path(tf.name)
     try:
         cmd = [
             sys.executable, "-m", "scripts.build_index",
-            "--input", str(RAW_CACHE_DIR),
-            "--out", str(DATA_DIR),
-            "--project", PROJECT_NAME,
+            "--input", str(target.raw_cache_dir),
+            "--out", str(target.out_dir),
+            "--project", target.project_name,
             "--max-delete-ratio", str(MAX_DELETE_RATIO),
             "--ocr-cache-dir", str(OCR_CACHE_DIR),
             "--summary-json", str(summary_path),
         ]
-        if ENABLE_OCR:
+        if target.enable_ocr:
             cmd.append("--ocr")
         proc = subprocess.run(cmd, cwd=str(ROOT), timeout=1800, capture_output=True, text=True)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()[-500:]
-            raise RuntimeError(f"인덱싱 서브프로세스 실패: {err}")
+            raise RuntimeError(f"[{target.collection}] 인덱싱 서브프로세스 실패: {err}")
         return json.loads(summary_path.read_text(encoding="utf-8"))
     finally:
         summary_path.unlink(missing_ok=True)
@@ -232,45 +293,112 @@ def run_sync_cycle(reason: str = "scheduled", force_notify: bool = False) -> dic
 
     started_at = now_kst_iso()
     try:
-        _update_status(
-            state="syncing_drive",
-            last_reason=reason,
-            last_error=None,
-            progress={"phase": "구글 드라이브 변경 시방서 확인 중...", "started_at": started_at},
-        )
         conf_path = ensure_rclone_config()
-        rclone_info = _run_rclone_sync(conf_path, started_at)
+        targets = build_sync_targets()
+        col_results: dict[str, dict[str, Any]] = {}
+        errors: list[str] = []
 
-        _update_status(
-            state="indexing",
-            progress={"phase": "시방서 텍스트·조항·WebP 증분 인덱싱 중...", "started_at": started_at, **rclone_info},
-        )
-        summary = _run_indexer_subprocess()
-        summary.update(rclone_info)
-        summary["reason"] = reason
+        for target in targets:
+            try:
+                _update_status(
+                    state="syncing_drive",
+                    last_reason=reason,
+                    progress={
+                        "phase": f"[{target.label}] 구글 드라이브 변경 문서 확인 중...",
+                        "collection": target.collection,
+                        "started_at": started_at,
+                    },
+                )
+                rclone_info = _run_rclone_sync(conf_path, started_at, target)
+
+                _update_status(
+                    state="indexing",
+                    progress={
+                        "phase": f"[{target.label}] 텍스트·조항·WebP 증분 인덱싱 중...",
+                        "collection": target.collection,
+                        "started_at": started_at,
+                        **rclone_info,
+                    },
+                )
+                col_sum = _run_indexer_subprocess(target)
+                col_sum.update(rclone_info)
+                col_sum["collection"] = target.collection
+                col_sum["reason"] = reason
+                col_results[target.collection] = col_sum
+
+                print(
+                    f"[SpecWorker {now_kst_iso()}] 완료({reason}/{target.collection}): "
+                    f"status={col_sum['status']} "
+                    f"+{col_sum.get('added_pdfs', 0)}PDF(+{col_sum.get('added_pages', 0)}p) "
+                    f"-{col_sum.get('removed_pdfs', 0)}PDF(-{col_sum.get('removed_pages', 0)}p) "
+                    f"total={col_sum.get('total_pages', 0)}p ({col_sum.get('elapsed_sec', 0)}s)",
+                    flush=True,
+                )
+            except Exception as exc:
+                err_msg = f"[{target.collection}] {exc}"
+                errors.append(err_msg)
+                col_results[target.collection] = {
+                    "collection": target.collection,
+                    "status": "error",
+                    "error": str(exc),
+                    "at_kst": now_kst_iso(),
+                }
+                print(
+                    f"[SpecWorker {now_kst_iso()}] 오류({reason}/{target.collection}): {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+        ok_results = [r for r in col_results.values() if r.get("status") != "error"]
+        any_updated = any(r.get("status") == "updated" for r in ok_results)
+        agg_status = "updated" if any_updated else ("error" if errors and not ok_results else "no_changes")
+        added_pdfs = sum(int(r.get("added_pdfs", 0) or 0) for r in ok_results)
+        removed_pdfs = sum(int(r.get("removed_pdfs", 0) or 0) for r in ok_results)
+        added_pages = sum(int(r.get("added_pages", 0) or 0) for r in ok_results)
+        removed_pages = sum(int(r.get("removed_pages", 0) or 0) for r in ok_results)
+        total_docs = sum(int(r.get("total_docs", 0) or 0) for r in ok_results)
+        total_pages = sum(int(r.get("total_pages", 0) or 0) for r in ok_results)
+        ocr_pages = sum(int(r.get("ocr_pages", 0) or 0) for r in ok_results)
+        elapsed_sec = round(sum(float(r.get("elapsed_sec", 0.0) or 0.0) for r in ok_results), 2)
+        rclone_sec = round(sum(float(r.get("rclone_elapsed_sec", 0.0) or 0.0) for r in ok_results), 2)
 
         now_s = now_kst_iso()
+        summary: dict[str, Any] = {
+            "status": agg_status,
+            "at_kst": now_s,
+            "reason": reason,
+            "added_pdfs": added_pdfs,
+            "removed_pdfs": removed_pdfs,
+            "added_pages": added_pages,
+            "removed_pages": removed_pages,
+            "total_docs": total_docs,
+            "total_pages": total_pages,
+            "ocr_pages": ocr_pages,
+            "elapsed_sec": elapsed_sec,
+            "rclone_elapsed_sec": rclone_sec,
+            "collections": col_results,
+        }
+        if errors:
+            summary["errors"] = errors
+
+        joined_err = " | ".join(errors) if errors else None
         updates: dict[str, Any] = {
             "state": "idle",
             "last_checked_kst": now_s,
             "last_result": summary,
-            "last_error": None,
+            "collections": col_results,
+            "last_error": joined_err,
             "progress": None,
         }
-        if summary.get("status") == "updated":
+        if any_updated:
             updates["last_updated_kst"] = now_s
         _update_status(**updates)
 
-        if force_notify or summary.get("added_pdfs", 0) > 0 or summary.get("removed_pdfs", 0) > 0:
+        if force_notify or added_pdfs > 0 or removed_pdfs > 0:
             notify_n8n("spec_sync_updated", summary)
+        if errors:
+            notify_n8n("spec_sync_error", {"reason": reason, "error": joined_err})
 
-        print(
-            f"[SpecWorker {now_s}] 완료({reason}): status={summary['status']} "
-            f"+{summary['added_pdfs']}PDF(+{summary['added_pages']}p) "
-            f"-{summary['removed_pdfs']}PDF(-{summary['removed_pages']}p) "
-            f"total={summary['total_pages']}p ({summary['elapsed_sec']}s)",
-            flush=True,
-        )
         return summary
     except Exception as exc:
         err_msg = str(exc)
@@ -354,7 +482,8 @@ def main() -> int:
     _persist_status()
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     print(
-        f"[SpecWorker {now_kst_iso()}] 시작 — remote={GDRIVE_REMOTE_PATH or '(미설정)'}, "
+        f"[SpecWorker {now_kst_iso()}] 시작 — spec={GDRIVE_REMOTE_PATH or '(미설정)'}, "
+        f"kec={GDRIVE_KEC_REMOTE_PATH or GDRIVE_KEC_ROOT_FOLDER_ID or '(비활성)'}, "
         f"interval={SYNC_INTERVAL_MIN}분, n8n={'ON' if N8N_WEBHOOK_URL else 'OFF'}, port={WORKER_PORT}",
         flush=True,
     )
