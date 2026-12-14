@@ -222,7 +222,7 @@ def test_healthz_pwa_and_version(client: TestClient) -> None:
 
     v = client.get("/api/version")
     assert v.status_code == 200
-    assert v.json()["version"] == "1.2.0"
+    assert v.json()["version"] == "2.0.0"
     assert isinstance(v.json()["features"], list)
 
 
@@ -467,3 +467,69 @@ def test_sync_bundle_security_and_atomic_swap(client: TestClient, tmp_path: Path
     monkeypatch.setattr(main_mod, "_call_worker", lambda method, path: (200, {"state": "idle", "last_result": {"pages": 1}}))
     st = client.get("/api/admin/sync/status")
     assert st.status_code == 200 and st.json()["state"] == "idle"
+
+
+def test_unified_all_collection_search_toc_filter_and_neighbors(client: TestClient, tmp_path: Path) -> None:
+    """v2.0.0: collection=all 통합 검색, TOC 쿼리 필터링, 연속/2면 뷰어 neighbors 반환 검증."""
+    kec_dir = tmp_path / "data" / "kec"
+    kec_dir.mkdir(parents=True, exist_ok=True)
+    kec_db = kec_dir / "specs.db"
+    db.init_specs_db(kec_db)
+    with db.specs_write_conn(kec_db) as conn:
+        conn.execute("INSERT INTO meta(key, value) VALUES ('built_at_kst', '2026-12-14 23:20:00 KST')")
+        conn.execute(
+            "INSERT INTO documents(doc_id, kh_code, spec_code, title, source_file, sha256, total_pages, heading_count) "
+            "VALUES ('KEC2026', 'KEC_2026', 'KEC2026', '2026년 한국전기설비규정(KEC) 전문', 'kec.pdf', 'kecsha', 2, 2)"
+        )
+        conn.executemany(
+            "INSERT INTO sections(doc_id, section_no, title, code_ref, level, start_page, end_page, page_id) "
+            "VALUES (?, ?, ?, '', ?, ?, ?, ?)",
+            [
+                ("KEC2026", "241.17", "전기자동차 충전시설", 2, 1, 1, "KEC2026_p001"),
+                ("KEC2026", "142.3", "접지시스템의 시설", 2, 2, 2, "KEC2026_p002"),
+            ],
+        )
+        for pno, pid, sno, stitle, txt in [
+            (1, "KEC2026_p001", "241.17", "전기자동차 충전시설", "241.17 전기자동차 충전장치 케이블 접지 시설 기준"),
+            (2, "KEC2026_p002", "142.3", "접지시스템의 시설", "142.3 접지극 및 보호도체 접속 기준"),
+        ]:
+            conn.execute(
+                "INSERT INTO pages(page_id, doc_id, page_no, total_pages, page_type, section_no, section_title, "
+                "width_px, height_px, sha256, has_preview, has_pdf, ocr_status, clean_text, tokens_json) "
+                "VALUES (?, 'KEC2026', ?, 2, 'body', ?, ?, 1132, 1600, 'kecsha', 1, 1, '', ?, '[]')",
+                (pid, pno, sno, stitle, txt),
+            )
+            conn.execute(
+                "INSERT INTO pages_fts(page_id, doc_id, spec_code, doc_title, section_no, section_title, clean_text) "
+                "VALUES (?, 'KEC2026', 'KEC2026', 'KEC 2026', ?, ?, ?)",
+                (pid, sno, stitle, txt),
+            )
+            conn.execute(
+                "INSERT INTO pages_trigram(page_id, doc_id, search_blob) VALUES (?, 'KEC2026', ?)",
+                (pid, f"KEC2026 {sno} {stitle} {txt}"),
+            )
+
+    _login(client)
+
+    # 1) 통합 검색(collection=all): 시방서(I23000/I24000) + KEC(KEC2026) 동시 반환
+    res_all = client.get("/api/pages", params={"collection": "all", "q": "케이블"})
+    assert res_all.status_code == 200, res_all.text
+    body_all = res_all.json()
+    cols_seen = {it["collection"] for it in body_all["items"]}
+    assert cols_seen == {"spec", "kec"}
+    assert body_all["collection_counts"]["spec"] >= 1
+    assert body_all["collection_counts"]["kec"] >= 1
+
+    # 2) TOC 검색 필터(q=241.17): 조항 번호 직행 지원
+    toc_res = client.get("/api/toc", params={"collection": "kec", "q": "241.17"})
+    assert toc_res.status_code == 200, toc_res.text
+    toc_items = toc_res.json()["items"]
+    assert len(toc_items) == 1
+    assert toc_items[0]["section_no"] == "241.17"
+
+    # 3) 상세 페이지 neighbors 배열 반환 (연속/2면 뷰어 프리페치용)
+    det = client.get("/api/pages/I23000__p001", params={"collection": "spec"})
+    assert det.status_code == 200, det.text
+    neighbors = det.json().get("neighbors")
+    assert isinstance(neighbors, list) and len(neighbors) == 2
+    assert [n["page_id"] for n in neighbors] == ["I23000__p001", "I23000__p002"]

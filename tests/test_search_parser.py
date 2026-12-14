@@ -135,3 +135,22 @@ def test_find_highlight_boxes_for_multiple_keywords():
     assert len(hits) == 2
     assert hits[0]["term_idx"] == 0 and hits[0]["term"] == "차압"
     assert hits[1]["term_idx"] == 1 and hits[1]["term"] == "보온"
+
+
+def test_match_token_boxes_merges_adjacent_split_korean_tokens():
+    from backend.search_parser import match_token_boxes
+
+    tokens = [
+        ["전기", 0.10, 0.20, 0.15, 0.22],
+        ["자동차", 0.155, 0.20, 0.24, 0.22],
+        ["충전", 0.26, 0.20, 0.31, 0.22],
+        ["장치", 0.315, 0.20, 0.37, 0.22],
+    ]
+    hits = match_token_boxes(tokens, ["전기자동차", "충전장치"])
+    assert len(hits) == 2
+    assert hits[0]["term"] == "전기자동차"
+    assert hits[0]["x0"] == pytest.approx(0.10, abs=0.001)
+    assert hits[0]["x1"] == pytest.approx(0.24, abs=0.001)
+    assert hits[1]["term"] == "충전장치"
+    assert hits[1]["x0"] == pytest.approx(0.26, abs=0.001)
+    assert hits[1]["x1"] == pytest.approx(0.37, abs=0.001)

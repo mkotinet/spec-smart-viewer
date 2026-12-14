@@ -132,9 +132,12 @@ def _validate_id(value: str, label: str = "ID") -> str:
     return value
 
 
-def _resolve_collection(collection: str | None) -> str:
+def _resolve_collection(collection: str | None, allow_all: bool = False) -> str:
+    val = (collection or "spec").strip().lower()
+    if allow_all and val == "all":
+        return "all"
     try:
-        return config.normalize_collection(collection)
+        return config.normalize_collection(val)
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err)) from err
 
@@ -442,7 +445,19 @@ def get_meta(
     collection: str = Query(default="spec"),
     _user: dict[str, Any] = Depends(require_user),
 ):
-    col = _resolve_collection(collection)
+    col = _resolve_collection(collection, allow_all=True)
+    if col == "all":
+        parts = [_collection_summary(c) for c in config.ALLOWED_COLLECTIONS]
+        return {
+            "collection": "all",
+            "db_ready": any(p["db_ready"] for p in parts),
+            "meta": {"project": "시방서 · KEC 통합 검색"},
+            "total_docs": sum(p["total_docs"] for p in parts),
+            "total_pages": sum(p["total_pages"] for p in parts),
+            "total_ocr_pages": sum(p["total_ocr_pages"] for p in parts),
+            "total_headings": sum(p["total_headings"] for p in parts),
+            "collections": {c: p for c, p in zip(config.ALLOWED_COLLECTIONS, parts)},
+        }
     summary = _collection_summary(col)
     summary["collection"] = col
     return summary
@@ -453,50 +468,79 @@ def list_docs(
     collection: str = Query(default="spec"),
     _user: dict[str, Any] = Depends(require_user),
 ):
-    col = _resolve_collection(collection)
-    if not _specs_ready(col):
-        return {"items": [], "db_ready": False, "collection": col}
-    with db.specs_conn(col) as conn:
-        rows = conn.execute(
-            """
-            SELECT doc_id, kh_code, spec_code, title, rev_date, source_file, sha256,
-                   total_pages, heading_count, ocr_pages
-            FROM documents
-            ORDER BY spec_code ASC, doc_id ASC
-            """
-        ).fetchall()
-    return {"items": [dict(r) for r in rows], "db_ready": True, "collection": col}
+    col = _resolve_collection(collection, allow_all=True)
+    target_cols = list(config.ALLOWED_COLLECTIONS) if col == "all" else [col]
+    items: list[dict[str, Any]] = []
+    any_ready = False
+    for c in target_cols:
+        if not _specs_ready(c):
+            continue
+        any_ready = True
+        with db.specs_conn(c) as conn:
+            rows = conn.execute(
+                """
+                SELECT doc_id, kh_code, spec_code, title, rev_date, source_file, sha256,
+                       total_pages, heading_count, ocr_pages
+                FROM documents
+                ORDER BY spec_code ASC, doc_id ASC
+                """
+            ).fetchall()
+        for r in rows:
+            d = dict(r)
+            d["collection"] = c
+            items.append(d)
+    return {"items": items, "db_ready": any_ready, "collection": col}
 
 
 @app.get("/api/toc")
 def get_toc(
     doc_id: str = Query(default=""),
+    q: str = Query(default="", max_length=120),
     collection: str = Query(default="spec"),
+    limit: int = Query(default=5000, ge=1, le=10000),
     _user: dict[str, Any] = Depends(require_user),
 ):
-    col = _resolve_collection(collection)
-    if not _specs_ready(col):
-        return {"items": [], "collection": col}
-    clauses: list[str] = []
-    params: list[Any] = []
-    if doc_id.strip():
-        _validate_id(doc_id.strip(), "문서 ID")
-        clauses.append("s.doc_id = ?")
-        params.append(doc_id.strip())
-    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    with db.specs_conn(col) as conn:
-        rows = conn.execute(
-            f"""
-            SELECT s.id, s.doc_id, d.spec_code, s.section_no, s.title, s.code_ref,
-                   s.level, s.start_page, s.end_page, s.page_id
-            FROM sections s
-            JOIN documents d ON d.doc_id = s.doc_id
-            {where_sql}
-            ORDER BY d.spec_code ASC, s.id ASC
-            """,
-            params,
-        ).fetchall()
-    return {"items": [dict(r) for r in rows], "collection": col}
+    col = _resolve_collection(collection, allow_all=True)
+    target_cols = list(config.ALLOWED_COLLECTIONS) if col == "all" else [col]
+    q_clean = q.strip()
+    doc_clean = doc_id.strip()
+    if doc_clean:
+        _validate_id(doc_clean, "문서 ID")
+
+    items: list[dict[str, Any]] = []
+    for c in target_cols:
+        if not _specs_ready(c):
+            continue
+        clauses: list[str] = []
+        params: list[Any] = []
+        if doc_clean:
+            clauses.append("s.doc_id = ?")
+            params.append(doc_clean)
+        if q_clean:
+            like = f"%{q_clean.replace('%', '').replace('_', '')}%"
+            clauses.append("(s.section_no LIKE ? OR s.title LIKE ? OR d.spec_code LIKE ?)")
+            params.extend([like, like, like])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with db.specs_conn(c) as conn:
+            rows = conn.execute(
+                f"""
+                SELECT s.id, s.doc_id, d.spec_code, d.title AS doc_title, s.section_no, s.title, s.code_ref,
+                       s.level, s.start_page, s.end_page, s.page_id
+                FROM sections s
+                JOIN documents d ON d.doc_id = s.doc_id
+                {where_sql}
+                ORDER BY d.spec_code ASC, s.id ASC
+                LIMIT ?
+                """,
+                [*params, limit],
+            ).fetchall()
+        for r in rows:
+            row_dict = dict(r)
+            row_dict["collection"] = c
+            items.append(row_dict)
+    if len(items) > limit:
+        items = items[:limit]
+    return {"items": items, "collection": col}
 
 
 @app.get("/api/pages")
@@ -512,9 +556,7 @@ def search_spec_pages(
     limit: int = Query(default=40, ge=1, le=200),
     user: dict[str, Any] = Depends(require_user),
 ):
-    col = _resolve_collection(collection)
-    if not _specs_ready(col):
-        return {"total": 0, "page": page, "limit": limit, "terms": [], "items": [], "db_ready": False, "collection": col}
+    col = _resolve_collection(collection, allow_all=True)
 
     parsed_doc_ids = []
     if doc_ids.strip():
@@ -537,6 +579,67 @@ def search_spec_pages(
             ).fetchall()
         page_ids_filter = {r["page_id"] for r in fav_rows}
 
+    if col == "all":
+        merged_items: list[dict[str, Any]] = []
+        col_counts: dict[str, int] = {}
+        terms: list[str] = []
+        any_ready = False
+        # 상한 400건까지 각 컬렉션에서 상위 후보 수집 후 통합 정렬
+        fetch_cap = min(400, max(limit * page, 120))
+        for c in config.ALLOWED_COLLECTIONS:
+            if not _specs_ready(c):
+                col_counts[c] = 0
+                continue
+            any_ready = True
+            with db.specs_conn(c) as conn:
+                sub = search_parser.search_pages(
+                    conn,
+                    q=q,
+                    doc_ids=parsed_doc_ids or None,
+                    page_type=page_type,
+                    body_only=body_only,
+                    scope=scope,
+                    page_ids_filter=page_ids_filter,
+                    page=1,
+                    limit=fetch_cap,
+                )
+            col_counts[c] = int(sub.get("total", 0))
+            if not terms and sub.get("terms"):
+                terms = sub["terms"]
+            for it in sub.get("items", []):
+                it["collection"] = c
+                merged_items.append(it)
+
+        if q.strip():
+            merged_items.sort(key=lambda it: (-int(it.get("score", 0)), it.get("spec_code", ""), int(it.get("page_no", 0))))
+        else:
+            merged_items.sort(key=lambda it: (0 if it.get("collection") == "spec" else 1, it.get("spec_code", ""), int(it.get("page_no", 0))))
+
+        offset = max(0, (page - 1) * limit)
+        total = sum(col_counts.values())
+        return {
+            "total": total,
+            "page": page,
+            "limit": limit,
+            "terms": terms,
+            "items": merged_items[offset:offset + limit],
+            "db_ready": any_ready,
+            "collection": "all",
+            "collection_counts": col_counts,
+        }
+
+    if not _specs_ready(col):
+        return {
+            "total": 0,
+            "page": page,
+            "limit": limit,
+            "terms": [],
+            "items": [],
+            "db_ready": False,
+            "collection": col,
+            "collection_counts": {col: 0},
+        }
+
     with db.specs_conn(col) as conn:
         result = search_parser.search_pages(
             conn,
@@ -549,8 +652,11 @@ def search_spec_pages(
             page=page,
             limit=limit,
         )
+    for it in result.get("items", []):
+        it["collection"] = col
     result["db_ready"] = True
     result["collection"] = col
+    result["collection_counts"] = {col: int(result.get("total", 0))}
     return result
 
 
@@ -591,6 +697,16 @@ def get_page_detail(
             "SELECT page_id FROM pages WHERE doc_id = ? AND page_no > ? ORDER BY page_no ASC LIMIT 1",
             (row["doc_id"], row["page_no"]),
         ).fetchone()
+        neighbor_rows = conn.execute(
+            """
+            SELECT page_id, doc_id, page_no, total_pages, section_no, section_title,
+                   width_px, height_px, sha256, has_preview, has_pdf
+            FROM pages
+            WHERE doc_id = ? AND page_no BETWEEN ? AND ?
+            ORDER BY page_no ASC
+            """,
+            (row["doc_id"], max(1, int(row["page_no"]) - 3), int(row["page_no"]) + 3),
+        ).fetchall()
         sec_rows = conn.execute(
             """
             SELECT id, section_no, title, code_ref, level, start_page, end_page, page_id
@@ -656,6 +772,23 @@ def get_page_detail(
             "prev_page_id": prev_row["page_id"] if prev_row else None,
             "next_page_id": next_row["page_id"] if next_row else None,
         },
+        "neighbors": [
+            {
+                "collection": col,
+                "page_id": nr["page_id"],
+                "doc_id": nr["doc_id"],
+                "page_no": nr["page_no"],
+                "total_pages": nr["total_pages"],
+                "section_no": nr["section_no"],
+                "section_title": nr["section_title"],
+                "width_px": nr["width_px"],
+                "height_px": nr["height_px"],
+                "v": (nr["sha256"] or "")[:12],
+                "has_preview": bool(nr["has_preview"]),
+                "has_pdf": bool(nr["has_pdf"]),
+            }
+            for nr in neighbor_rows
+        ],
         "sections": [dict(s) for s in sec_rows],
         "is_favorite": fav is not None,
         "favorite_note": fav["note"] if fav else "",
@@ -742,7 +875,7 @@ def list_favorites(
     collection: str = Query(default="spec"),
     user: dict[str, Any] = Depends(require_user),
 ):
-    col = _resolve_collection(collection)
+    col = _resolve_collection(collection, allow_all=True)
     with db.state_conn() as sconn:
         favs = sconn.execute(
             "SELECT page_id, note, created_at FROM favorites WHERE username = ? ORDER BY created_at DESC",
@@ -751,11 +884,14 @@ def list_favorites(
     if not favs:
         return {"items": [], "collection": col}
 
+    target_cols = list(config.ALLOWED_COLLECTIONS) if col == "all" else [col]
     page_meta: dict[str, dict[str, Any]] = {}
-    if _specs_ready(col):
-        ids = [f["page_id"] for f in favs]
-        placeholders = ",".join("?" for _ in ids)
-        with db.specs_conn(col) as conn:
+    ids = [f["page_id"] for f in favs]
+    placeholders = ",".join("?" for _ in ids)
+    for c in target_cols:
+        if not _specs_ready(c):
+            continue
+        with db.specs_conn(c) as conn:
             rows = conn.execute(
                 f"""
                 SELECT p.page_id, p.doc_id, p.page_no, p.total_pages, p.page_type,
@@ -766,7 +902,10 @@ def list_favorites(
                 """,
                 ids,
             ).fetchall()
-            page_meta = {r["page_id"]: dict(r) for r in rows}
+            for r in rows:
+                d = dict(r)
+                d["collection"] = c
+                page_meta[r["page_id"]] = d
 
     items = []
     for f in favs:
