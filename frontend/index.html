@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="app-version" content="2.0.0">
+  <meta name="app-version" content="2.1.0">
   <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#1e1f24" media="(prefers-color-scheme: dark)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <title>시방서 · KEC 스마트 뷰어</title>
+  <title>시방서 · 전기 · KEC 스마트 뷰어</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/style.css?v=2.0.0">
+  <link rel="stylesheet" href="/static/style.css?v=2.1.0">
 </head>
 <body data-theme="light">
   <!-- 통합 단일 macOS 타이틀바 / 툴바 (52px) -->
@@ -25,10 +25,12 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
         </button>
 
-        <div class="mac-segment" id="collectionSegment" role="group" aria-label="문서 컬렉션 전환">
-          <button type="button" class="seg-btn active" data-col="spec" aria-pressed="true">시방서</button>
-          <button type="button" class="seg-btn" data-col="kec" aria-pressed="false">KEC</button>
-          <button type="button" class="seg-btn" data-col="all" aria-pressed="false">통합</button>
+        <div class="mac-segment nav-tabs-scroll" id="collectionSegment" role="tablist" focusgroup="tablist nomemory" aria-label="문서 컬렉션 및 개정 비교 전환">
+          <button type="button" class="seg-btn active" role="tab" data-col="spec" aria-selected="true" focusgroupstart>설비제어</button>
+          <button type="button" class="seg-btn" role="tab" data-col="elec" aria-selected="false">전기</button>
+          <button type="button" class="seg-btn" role="tab" data-col="kec" aria-selected="false">KEC</button>
+          <button type="button" class="seg-btn" role="tab" data-col="all" aria-selected="false">통합</button>
+          <button type="button" class="seg-btn seg-btn-diff" role="tab" data-col="diff" aria-selected="false" title="설비제어 최신 vs 이전 시방서 개정 비교">개정비교</button>
         </div>
 
         <span class="meta-pill" id="metaBadge" title="현재 인덱스 통계">인덱스 확인 중…</span>
@@ -176,7 +178,7 @@
   <div id="moreMenuPopover" popover="auto" class="mac-popover more-menu-popover" aria-label="앱 메뉴">
     <div class="menu-user-head">
       <span class="menu-user-name" id="userBadge">-</span>
-      <span class="menu-version-tag" id="btnWhatsNew">v2.0.0</span>
+      <span class="menu-version-tag" id="btnWhatsNew">v2.1.0</span>
     </div>
     <div class="menu-list" role="menu">
       <button type="button" class="menu-item" role="menuitem" id="btnBackToHub">문서 선택 허브 보기</button>
@@ -196,7 +198,7 @@
           <svg class="brand-glyph" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
           <div>
             <h1 class="hub-title">스마트 기술문서 워크스페이스</h1>
-            <p class="hub-sub">시방서 · 한국전기설비규정(KEC 2026) 통합 열람</p>
+            <p class="hub-sub">설비제어 · 전기 시방서 · 한국전기설비규정(KEC 2026) 통합 열람 및 개정 비교</p>
           </div>
         </div>
         <div class="hub-actions">
@@ -211,13 +213,27 @@
         <button type="button" class="hub-row" data-collection="spec" id="btnSelectSpec">
           <div class="hub-row-main">
             <div class="hub-row-head">
-              <span class="col-pill col-spec">SPEC</span>
-              <h2>NRD-K2 제어(설비) 시방서</h2>
+              <span class="col-pill col-spec">설비제어</span>
+              <h2>NRD-K2 제어(설비) 시방서 (최신)</h2>
             </div>
-            <p>제어·계장·전선관·케이블·AIR LINE 시방서 8권 통합 검색, 다색 하이라이트 및 Google Drive 자동 동기화</p>
+            <p>제어·계장·전선관·케이블·AIR LINE 최신 개정본 8권 통합 검색, 다색 하이라이트 및 Google Drive 자동 동기화</p>
           </div>
           <div class="hub-row-meta">
             <span class="hub-stats" id="hubStatsSpec">불러오는 중…</span>
+            <span class="hub-arrow" aria-hidden="true">→</span>
+          </div>
+        </button>
+
+        <button type="button" class="hub-row" data-collection="elec" id="btnSelectElec">
+          <div class="hub-row-main">
+            <div class="hub-row-head">
+              <span class="col-pill col-elec">전기</span>
+              <h2>NRD-K2 전기 시방서</h2>
+            </div>
+            <p>전기공사(E01000~E12000 · E03020 최신본 반영) · 제어(전력)(I40100~I49000) · 방폭 품질기준 37권 통합 검색</p>
+          </div>
+          <div class="hub-row-meta">
+            <span class="hub-stats" id="hubStatsElec">불러오는 중…</span>
             <span class="hub-arrow" aria-hidden="true">→</span>
           </div>
         </button>
@@ -239,13 +255,27 @@
         <button type="button" class="hub-row" data-collection="all" id="btnSelectAll">
           <div class="hub-row-main">
             <div class="hub-row-head">
-              <span class="col-pill col-all">ALL</span>
-              <h2>시방서 + KEC 통합 검색</h2>
+              <span class="col-pill col-all">통합</span>
+              <h2>설비제어 + 전기 + KEC 통합 검색</h2>
             </div>
-            <p>현장 시방서 기준과 한국전기설비규정(KEC) 조항을 단일 검색창에서 교차 조회·비교</p>
+            <p>설비제어·전기 시방서와 한국전기설비규정(KEC) 조항을 단일 검색창에서 교차 조회·비교</p>
           </div>
           <div class="hub-row-meta">
             <span class="hub-stats" id="hubStatsAll">통합 열기</span>
+            <span class="hub-arrow" aria-hidden="true">→</span>
+          </div>
+        </button>
+
+        <button type="button" class="hub-row" data-collection="diff" id="btnSelectDiff">
+          <div class="hub-row-main">
+            <div class="hub-row-head">
+              <span class="col-pill col-diff">개정비교</span>
+              <h2>설비제어 시방서 개정 비교 (구버전 ↔ 최신버전)</h2>
+            </div>
+            <p>설비제어 시방서 이전 버전과 최신 개정본의 조항별 추가·삭제·변경 내역과 원본 장표 좌우 비교</p>
+          </div>
+          <div class="hub-row-meta">
+            <span class="hub-stats" id="hubStatsDiff">변경 비교 열기</span>
             <span class="hub-arrow" aria-hidden="true">→</span>
           </div>
         </button>
@@ -438,6 +468,98 @@
         </div>
       </aside>
     </div>
+
+    <!-- 설비제어 시방서 개정 비교 워크스페이스 (구버전 vs 최신버전) -->
+    <section class="diff-workspace hidden" id="diffWorkspace" aria-label="설비제어 시방서 개정 비교">
+      <aside class="diff-sidebar" id="diffSidebar" aria-label="비교 대상 시방서 목록">
+        <div class="diff-sidebar-head">
+          <div class="diff-sidebar-title-row">
+            <h2 class="diff-sidebar-title">설비제어 개정 비교</h2>
+            <span class="diff-total-badge" id="diffGlobalSummary">분석 중…</span>
+          </div>
+          <div class="diff-options-row">
+            <label class="diff-check-label">
+              <input type="checkbox" id="diffChkHistory" checked>
+              <span>개정이력 포함</span>
+            </label>
+            <label class="diff-check-label">
+              <input type="checkbox" id="diffChkToc">
+              <span>목차·표지 포함</span>
+            </label>
+          </div>
+        </div>
+        <div class="diff-doc-list scroller" id="diffDocList"></div>
+      </aside>
+
+      <div class="diff-stage" id="diffStage">
+        <div class="diff-bar" role="toolbar" aria-label="개정 비교 필터 및 보기 방식">
+          <div class="diff-bar-left">
+            <div class="diff-doc-heading" id="diffDocHeading">좌측에서 시방서를 선택하세요</div>
+            <div class="diff-doc-meta" id="diffDocMeta"></div>
+          </div>
+          <div class="diff-bar-right">
+            <div class="mac-segment mac-segment-compact nav-tabs-scroll" id="diffKindSegment" role="tablist" focusgroup="tablist nomemory" aria-label="변경 유형 필터">
+              <button type="button" class="seg-btn active" role="tab" data-diff-kind="" aria-selected="true" focusgroupstart>전체 <span class="tab-count" id="diffCntAll">0</span></button>
+              <button type="button" class="seg-btn" role="tab" data-diff-kind="added" aria-selected="false">추가 <span class="tab-count" id="diffCntAdd">0</span></button>
+              <button type="button" class="seg-btn" role="tab" data-diff-kind="deleted" aria-selected="false">삭제 <span class="tab-count" id="diffCntDel">0</span></button>
+              <button type="button" class="seg-btn" role="tab" data-diff-kind="modified" aria-selected="false">변경 <span class="tab-count" id="diffCntMod">0</span></button>
+            </div>
+
+            <input type="search" id="diffSearchInput" class="mac-input-sm diff-search-input" autocomplete="off" placeholder="변경 내용 필터…" aria-label="변경 내용 검색">
+
+            <div class="mac-segment mac-segment-compact" id="diffModeSegment" role="group" aria-label="비교 보기 방식">
+              <button type="button" class="seg-btn active" data-diff-mode="list" aria-pressed="true" title="텍스트 변경 내역 목록">목록</button>
+              <button type="button" class="seg-btn" data-diff-mode="split" aria-pressed="false" title="텍스트 Diff + 원본 장표 좌우 분할">분할</button>
+              <button type="button" class="seg-btn" data-diff-mode="sheets" aria-pressed="false" title="구버전 vs 최신버전 원본 장표 좌우 비교">장표비교</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="diff-content mode-list" id="diffContent">
+          <div class="diff-items-pane scroller" id="diffItemsPane">
+            <div class="diff-items-list" id="diffItemsList"></div>
+          </div>
+
+          <div class="diff-compare-pane hidden" id="diffComparePane" aria-label="구버전과 최신버전 원본 장표 좌우 비교">
+            <div class="diff-compare-head">
+              <span class="diff-compare-title" id="diffCompareTitle">원본 장표 좌우 비교</span>
+              <div class="diff-compare-actions">
+                <button type="button" class="tb-btn" id="btnDiffZoomOut" title="축소">−</button>
+                <span class="diff-zoom-label" id="diffZoomLabel">100%</span>
+                <button type="button" class="tb-btn" id="btnDiffZoomIn" title="확대">+</button>
+                <button type="button" class="tb-btn" id="btnDiffCloseCompare" title="장표 비교 닫기">닫기</button>
+              </div>
+            </div>
+            <div class="diff-compare-grid scroller" id="diffCompareGrid">
+              <div class="diff-sheet-col">
+                <div class="diff-sheet-col-head is-old">
+                  <span class="diff-ver-pill pill-old">이전 버전</span>
+                  <span class="diff-sheet-page-label" id="diffOldPageLabel">-</span>
+                  <div class="diff-sheet-nav">
+                    <button type="button" class="tb-icon-btn" id="btnDiffOldPrev" aria-label="이전 버전 이전 페이지">‹</button>
+                    <button type="button" class="tb-icon-btn" id="btnDiffOldNext" aria-label="이전 버전 다음 페이지">›</button>
+                    <a class="tb-btn btn-sm hidden" id="btnDiffOldPdf" target="_blank" rel="noopener">PDF</a>
+                  </div>
+                </div>
+                <div class="diff-sheet-canvas" id="diffOldCanvas"></div>
+              </div>
+              <div class="diff-sheet-col">
+                <div class="diff-sheet-col-head is-new">
+                  <span class="diff-ver-pill pill-new">최신 버전</span>
+                  <span class="diff-sheet-page-label" id="diffNewPageLabel">-</span>
+                  <div class="diff-sheet-nav">
+                    <button type="button" class="tb-icon-btn" id="btnDiffNewPrev" aria-label="최신 버전 이전 페이지">‹</button>
+                    <button type="button" class="tb-icon-btn" id="btnDiffNewNext" aria-label="최신 버전 다음 페이지">›</button>
+                    <a class="tb-btn btn-sm hidden" id="btnDiffNewPdf" target="_blank" rel="noopener">PDF</a>
+                  </div>
+                </div>
+                <div class="diff-sheet-canvas" id="diffNewCanvas"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- 로그인 오버레이 -->
@@ -596,7 +718,7 @@
       <button type="button" class="tb-icon-btn" data-close-dialog="modalWhatsNew" aria-label="닫기">×</button>
     </div>
     <div class="dialog-body scroller">
-      <div class="version-meta" id="whatsNewMeta">v2.0.0</div>
+      <div class="version-meta" id="whatsNewMeta">v2.1.0</div>
       <div class="features-list" id="whatsNewFeatures"></div>
     </div>
     <div class="dialog-footer">
@@ -610,6 +732,6 @@
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=2.0.0"></script>
+  <script src="/static/app.js?v=2.1.0"></script>
 </body>
 </html>

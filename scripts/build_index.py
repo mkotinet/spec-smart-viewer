@@ -45,8 +45,9 @@ THUMB_W = 480
 _test_extract_override = None
 
 _RE_KH_CODE = re.compile(r"(KH_\d{6,10})", re.IGNORECASE)
-_RE_SPEC_CODE = re.compile(r"\(([A-Z]\d{4,6})\)", re.IGNORECASE)
-_RE_REV_DATE = re.compile(r"_(\d{6,8})$")
+_RE_SPEC_CODE = re.compile(r"(?:\(([A-Z]\d{4,6})\)|[_\s+]([A-Z]\d{4,6})(?=[_\s+]|$))", re.IGNORECASE)
+_RE_REV_DATE = re.compile(r"(?:_|\))(\d{6,8})$")
+_RE_REV_IN_TEXT = re.compile(r"(?<!\d)(20[12]\d)[.\-/](\d{2})(?:[.\-/](\d{2}))?(?!\d)")
 _RE_HEADING = re.compile(r"^(\d+(?:\.\d+){0,3})\.\s+(.+)$")
 _RE_KEC_HEADING = re.compile(r"^(\d{3}(?:\.\d+){0,2})\s+(.+)$")
 _RE_KEC_CHAPTER = re.compile(r"^([1-8])\.\s+(공통사항|저압전기설비|고압.+전기설비|전기철도설비|분산형전원설비|발전용\s*화력설비|발전용\s*수력설비|보칙)$")
@@ -73,25 +74,40 @@ def parse_spec_filename(filename: str) -> dict[str, str]:
             "title": f"{yr}년 한국전기설비규정(KEC) 전문{notice_str}",
         }
 
+    # 방폭설비공사 품질기준 등 특수 파일명 정규화
+    if "방폭" in stem and "품질기준" in stem:
+        dt_m = re.match(r"^(\d{6})\s+(.+)$", stem)
+        rev_date = f"20{dt_m.group(1)}" if dt_m else ""
+        title_raw = dt_m.group(2) if dt_m else stem
+        title_clean = " ".join(title_raw.replace("_", " ").split()).strip()
+        return {
+            "kh_code": "",
+            "spec_code": "EX0000",
+            "rev_date": rev_date,
+            "title": title_clean,
+        }
+
     kh_m = _RE_KH_CODE.search(stem)
     kh_code = kh_m.group(1).upper() if kh_m else ""
 
     spec_m = _RE_SPEC_CODE.search(stem)
-    spec_code = spec_m.group(1).upper() if spec_m else ""
+    spec_code = ((spec_m.group(1) or spec_m.group(2)) if spec_m else "").upper()
 
     rev_m = _RE_REV_DATE.search(stem)
     rev_date = rev_m.group(1) if rev_m else ""
 
     title = stem
+    if rev_m:
+        # ')' 뒤 날짜인 경우 ')'는 유지하고 날짜만 제거 (kh_m 제거 전에 원본 stem 인덱스로 절단)
+        cut = rev_m.start(1) if stem[rev_m.start()] == ")" else rev_m.start()
+        title = title[:cut]
     if kh_m:
         title = title.replace(kh_m.group(1), "")
-    if rev_m:
-        title = title[:rev_m.start()]
     title = title.replace("+", " ").replace("_", " ")
     # `제어(설비)전선관` -> `제어(설비) 전선관` 정리
     title = re.sub(r"제어\(설비\)(?=\S)", "제어(설비) ", title)
     if spec_code:
-        title = re.sub(rf"\({re.escape(spec_code)}\)", "", title, flags=re.IGNORECASE)
+        title = re.sub(rf"\({re.escape(spec_code)}\)|\b{re.escape(spec_code)}\b", "", title, flags=re.IGNORECASE)
     title = " ".join(title.split()).strip(" -_")
     if not title:
         title = stem
@@ -106,6 +122,31 @@ def parse_spec_filename(filename: str) -> dict[str, str]:
         "rev_date": rev_date,
         "title": title,
     }
+
+
+def extract_rev_date_from_pages(pages_out: list[dict[str, Any]]) -> str:
+    """파일명에 개정일이 없는 경우 목차/개정이력/표지 텍스트에서 최신 개정년월(YYYYMM 또는 YYYYMMDD)을 추출."""
+    candidates: list[str] = []
+    for p in pages_out:
+        pno = int(p.get("page_no", 0) or 0)
+        ptype = p.get("page_type", "")
+        if pno > 8 and ptype != "history":
+            continue
+        txt = p.get("clean_text", "") or ""
+        for ln in txt.splitlines():
+            if not any(k in ln for k in ("개정", "제정", "5.1.", "Rev", "202")):
+                continue
+            for m in _RE_REV_IN_TEXT.finditer(ln):
+                yr, mo, dy = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+                if not (2015 <= yr <= 2030 and 1 <= mo <= 12):
+                    continue
+                if dy and not (1 <= dy <= 31):
+                    dy = 0
+                candidates.append(f"{yr:04d}{mo:02d}{dy:02d}" if dy else f"{yr:04d}{mo:02d}")
+    if not candidates:
+        return ""
+    # YYYYMMDD/YYYYMM 정렬 비교 시 6자리는 뒤에 00을 붙여 비교
+    return max(candidates, key=lambda s: (s.ljust(8, "0"), len(s)))
 
 
 def strip_spec_boilerplate(raw_text: str, page_no: int = 1, total_pages: int = 1) -> str:
@@ -187,7 +228,7 @@ def extract_page_headings(clean_text: str) -> list[dict[str, Any]]:
         if title[0] in {"'", '"', "‘", "“"}:
             continue
         code_m = _RE_SPEC_CODE.search(title)
-        code_ref = code_m.group(1).upper() if code_m else ""
+        code_ref = ((code_m.group(1) or code_m.group(2)) if code_m else "").upper()
         key = (sec_no, title)
         if key in seen:
             continue
@@ -530,12 +571,21 @@ def process_single_pdf(job: dict[str, Any]) -> dict[str, Any]:
                 break
         sec["end_page"] = end_p
 
+    rev_date = fmeta["rev_date"] or extract_rev_date_from_pages(pages_out)
+    kh_code = fmeta["kh_code"]
+    if not kh_code:
+        for rp in raw_pages[:3]:
+            m_kh = _RE_KH_CODE.search(rp.get("clean_text", "") or "")
+            if m_kh:
+                kh_code = m_kh.group(1).upper()
+                break
+
     doc_row = {
         "doc_id": doc_id,
-        "kh_code": fmeta["kh_code"],
+        "kh_code": kh_code,
         "spec_code": fmeta["spec_code"],
         "title": fmeta["title"],
-        "rev_date": fmeta["rev_date"],
+        "rev_date": rev_date,
         "source_file": rel_str,
         "sha256": sha256,
         "total_pages": len(pages_out),

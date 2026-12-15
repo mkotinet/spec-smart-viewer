@@ -26,7 +26,8 @@ STATIC_DIR = FRONTEND_DIR / "static"
 VERSION_FILE = BASE_DIR / "version.json"
 
 
-ALLOWED_COLLECTIONS = ("spec", "kec")
+ALLOWED_COLLECTIONS = ("spec", "elec", "kec", "spec_prev")
+SEARCHABLE_COLLECTIONS = ("spec", "elec", "kec")
 
 
 def normalize_collection(collection: str | None) -> str:

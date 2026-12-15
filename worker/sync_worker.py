@@ -36,6 +36,8 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", "/app/data"))
 STATE_DIR = Path(os.environ.get("WORKER_STATE_DIR", "/app/worker_state"))
 RAW_CACHE_DIR = STATE_DIR / "raw_cache"
 KEC_RAW_CACHE_DIR = STATE_DIR / "kec_raw_cache"
+ELEC_RAW_CACHE_DIR = STATE_DIR / "elec_raw_cache"
+SPEC_PREV_RAW_CACHE_DIR = STATE_DIR / "spec_prev_raw_cache"
 OCR_CACHE_DIR = STATE_DIR / "ocr_cache"
 RCLONE_CONF_PATH = STATE_DIR / "rclone.conf"
 RCLONE_HASH_PATH = STATE_DIR / ".rclone_env.sha256"
@@ -50,11 +52,25 @@ KEC_PROJECT_NAME = (
     os.environ.get("KEC_PROJECT_NAME", "한국전기설비규정 (KEC 2026)").strip()
     or "한국전기설비규정 (KEC 2026)"
 )
+GDRIVE_ELEC_REMOTE_PATH = os.environ.get("GDRIVE_ELEC_REMOTE_PATH", "").strip()
+GDRIVE_ELEC_ROOT_FOLDER_ID = os.environ.get("GDRIVE_ELEC_ROOT_FOLDER_ID", "").strip()
+ELEC_PROJECT_NAME = (
+    os.environ.get("ELEC_PROJECT_NAME", "NRD-K2 전기 시방서").strip()
+    or "NRD-K2 전기 시방서"
+)
+GDRIVE_SPEC_PREV_REMOTE_PATH = os.environ.get("GDRIVE_SPEC_PREV_REMOTE_PATH", "").strip()
+GDRIVE_SPEC_PREV_ROOT_FOLDER_ID = os.environ.get("GDRIVE_SPEC_PREV_ROOT_FOLDER_ID", "").strip()
+SPEC_PREV_PROJECT_NAME = (
+    os.environ.get("SPEC_PREV_PROJECT_NAME", "NRD-K2 제어(설비) 시방서 (이전)").strip()
+    or "NRD-K2 제어(설비) 시방서 (이전)"
+)
 SYNC_INTERVAL_MIN = max(1, int(os.environ.get("SYNC_INTERVAL_MIN", "15")))
 SYNC_TOKEN = os.environ.get("SYNC_TOKEN", "").strip()
 WORKER_PORT = int(os.environ.get("WORKER_PORT", "8099"))
 ENABLE_OCR = os.environ.get("ENABLE_OCR", "true").strip().lower() not in {"0", "false", "no", "off"}
 KEC_ENABLE_OCR = os.environ.get("KEC_ENABLE_OCR", "false").strip().lower() in {"1", "true", "yes", "on"}
+ELEC_ENABLE_OCR = os.environ.get("ELEC_ENABLE_OCR", "false").strip().lower() in {"1", "true", "yes", "on"}
+SPEC_PREV_ENABLE_OCR = os.environ.get("SPEC_PREV_ENABLE_OCR", "false").strip().lower() in {"1", "true", "yes", "on"}
 RCLONE_MAX_DELETE = max(0, int(os.environ.get("RCLONE_MAX_DELETE", "20")))
 MAX_DELETE_RATIO = max(0.0, float(os.environ.get("MAX_DELETE_RATIO", "0.30")))
 N8N_WEBHOOK_URL = os.environ.get("N8N_WEBHOOK_URL", "").strip()
@@ -86,6 +102,19 @@ def build_sync_targets() -> list[SyncTarget]:
             enable_ocr=ENABLE_OCR,
         )
     ]
+    if GDRIVE_ELEC_REMOTE_PATH or GDRIVE_ELEC_ROOT_FOLDER_ID:
+        targets.append(
+            SyncTarget(
+                collection="elec",
+                label="전기시방서",
+                remote_path=GDRIVE_ELEC_REMOTE_PATH,
+                root_folder_id=GDRIVE_ELEC_ROOT_FOLDER_ID,
+                raw_cache_dir=ELEC_RAW_CACHE_DIR,
+                out_dir=DATA_DIR / "elec",
+                project_name=ELEC_PROJECT_NAME,
+                enable_ocr=ELEC_ENABLE_OCR,
+            )
+        )
     if GDRIVE_KEC_REMOTE_PATH or GDRIVE_KEC_ROOT_FOLDER_ID:
         targets.append(
             SyncTarget(
@@ -99,6 +128,19 @@ def build_sync_targets() -> list[SyncTarget]:
                 enable_ocr=KEC_ENABLE_OCR,
             )
         )
+    if GDRIVE_SPEC_PREV_REMOTE_PATH or GDRIVE_SPEC_PREV_ROOT_FOLDER_ID:
+        targets.append(
+            SyncTarget(
+                collection="spec_prev",
+                label="이전시방서",
+                remote_path=GDRIVE_SPEC_PREV_REMOTE_PATH,
+                root_folder_id=GDRIVE_SPEC_PREV_ROOT_FOLDER_ID,
+                raw_cache_dir=SPEC_PREV_RAW_CACHE_DIR,
+                out_dir=DATA_DIR / "spec_prev",
+                project_name=SPEC_PREV_PROJECT_NAME,
+                enable_ocr=SPEC_PREV_ENABLE_OCR,
+            )
+        )
     return targets
 
 
@@ -107,7 +149,9 @@ _state_lock = threading.Lock()
 _status: dict[str, Any] = {
     "state": "idle",
     "remote_path": GDRIVE_REMOTE_PATH,
+    "elec_remote_path": GDRIVE_ELEC_REMOTE_PATH,
     "kec_remote_path": GDRIVE_KEC_REMOTE_PATH,
+    "spec_prev_remote_path": GDRIVE_SPEC_PREV_REMOTE_PATH,
     "interval_min": SYNC_INTERVAL_MIN,
     "n8n_configured": bool(N8N_WEBHOOK_URL),
     "last_checked_kst": None,
@@ -483,7 +527,9 @@ def main() -> int:
     threading.Thread(target=_scheduler_loop, daemon=True).start()
     print(
         f"[SpecWorker {now_kst_iso()}] 시작 — spec={GDRIVE_REMOTE_PATH or '(미설정)'}, "
+        f"elec={GDRIVE_ELEC_REMOTE_PATH or GDRIVE_ELEC_ROOT_FOLDER_ID or '(비활성)'}, "
         f"kec={GDRIVE_KEC_REMOTE_PATH or GDRIVE_KEC_ROOT_FOLDER_ID or '(비활성)'}, "
+        f"spec_prev={GDRIVE_SPEC_PREV_REMOTE_PATH or GDRIVE_SPEC_PREV_ROOT_FOLDER_ID or '(비활성)'}, "
         f"interval={SYNC_INTERVAL_MIN}분, n8n={'ON' if N8N_WEBHOOK_URL else 'OFF'}, port={WORKER_PORT}",
         flush=True,
     )

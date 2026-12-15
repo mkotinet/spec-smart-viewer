@@ -21,6 +21,14 @@ def _reload_worker(monkeypatch, tmp_path: Path, extra_env: dict[str, str] | None
         "GDRIVE_KEC_ROOT_FOLDER_ID": "",
         "KEC_PROJECT_NAME": "한국전기설비규정 (KEC 2026)",
         "KEC_ENABLE_OCR": "false",
+        "GDRIVE_ELEC_REMOTE_PATH": "",
+        "GDRIVE_ELEC_ROOT_FOLDER_ID": "",
+        "ELEC_PROJECT_NAME": "NRD-K2 전기 시방서",
+        "ELEC_ENABLE_OCR": "false",
+        "GDRIVE_SPEC_PREV_REMOTE_PATH": "",
+        "GDRIVE_SPEC_PREV_ROOT_FOLDER_ID": "",
+        "SPEC_PREV_PROJECT_NAME": "NRD-K2 제어(설비) 시방서 (이전)",
+        "SPEC_PREV_ENABLE_OCR": "false",
     }
     if extra_env:
         env.update(extra_env)
@@ -183,3 +191,26 @@ def test_run_sync_cycle_isolates_kec_failure_from_spec(monkeypatch, tmp_path):
     assert "kec drive timeout" in res["collections"]["kec"]["error"]
     assert mod._status["last_error"] is not None
     assert "kec" in mod._status["last_error"]
+
+
+def test_build_sync_targets_includes_elec_and_spec_prev(monkeypatch, tmp_path):
+    mod = _reload_worker(
+        monkeypatch,
+        tmp_path,
+        {
+            "GDRIVE_ELEC_REMOTE_PATH": "gdrive_personal:TEMP_PJT/NRDK2/전기",
+            "GDRIVE_ELEC_ROOT_FOLDER_ID": "elec_folder_id",
+            "GDRIVE_KEC_REMOTE_PATH": "gdrive_personal:TEMP_PJT/NRDK2/KEC",
+            "GDRIVE_SPEC_PREV_REMOTE_PATH": "gdrive_personal:TEMP_PJT/NRDK2/시방서_이전버전",
+            "GDRIVE_SPEC_PREV_ROOT_FOLDER_ID": "prev_folder_id",
+        },
+    )
+    targets = mod.build_sync_targets()
+    assert [t.collection for t in targets] == ["spec", "elec", "kec", "spec_prev"]
+    by_col = {t.collection: t for t in targets}
+    assert by_col["elec"].out_dir == tmp_path / "data" / "elec"
+    assert by_col["elec"].raw_cache_dir == tmp_path / "worker_state" / "elec_raw_cache"
+    assert by_col["elec"].enable_ocr is False
+    assert by_col["spec_prev"].out_dir == tmp_path / "data" / "spec_prev"
+    assert by_col["spec_prev"].raw_cache_dir == tmp_path / "worker_state" / "spec_prev_raw_cache"
+    assert by_col["spec_prev"].enable_ocr is False

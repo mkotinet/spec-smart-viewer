@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import config, db, search_parser
+from backend import config, db, search_parser, spec_diff
 
 COOKIE_NAME = "spec_session"
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
@@ -381,10 +381,17 @@ def me(user: dict[str, Any] = Depends(require_user)):
 COLLECTION_CATALOG = (
     {
         "id": "spec",
-        "badge": "SPEC",
+        "badge": "설비제어",
         "title": "NRD-K2 제어(설비) 시방서",
-        "subtitle": "제어·계장·전선관·케이블·AIR LINE 시방서 8권 통합 검색",
-        "description": "다중 키워드 조합(AND/OR/NOT/정확구문), 장표 내 다색 하이라이트, 목차(TOC) 트리 및 Google Drive 자동 동기화",
+        "subtitle": "제어·계장·전선관·케이블·AIR LINE 최신 시방서 8권 통합 검색",
+        "description": "다중 키워드 조합(AND/OR/NOT/정확구문), 장표 내 다색 하이라이트, 목차(TOC) 트리 및 개정 비교",
+    },
+    {
+        "id": "elec",
+        "badge": "전기",
+        "title": "NRD-K2 전기 시방서",
+        "subtitle": "전기공사(E01000~E12000) · 제어(전력)(I40100~I49000) · 방폭 품질기준 37권",
+        "description": "옥내배선·수변전·지중전선로·접지·전력제어·방폭 기준 전 권 통합 검색 및 정밀 뷰어",
     },
     {
         "id": "kec",
@@ -447,16 +454,16 @@ def get_meta(
 ):
     col = _resolve_collection(collection, allow_all=True)
     if col == "all":
-        parts = [_collection_summary(c) for c in config.ALLOWED_COLLECTIONS]
+        parts = [_collection_summary(c) for c in config.SEARCHABLE_COLLECTIONS]
         return {
             "collection": "all",
             "db_ready": any(p["db_ready"] for p in parts),
-            "meta": {"project": "시방서 · KEC 통합 검색"},
+            "meta": {"project": "설비제어 · 전기 · KEC 통합 검색"},
             "total_docs": sum(p["total_docs"] for p in parts),
             "total_pages": sum(p["total_pages"] for p in parts),
             "total_ocr_pages": sum(p["total_ocr_pages"] for p in parts),
             "total_headings": sum(p["total_headings"] for p in parts),
-            "collections": {c: p for c, p in zip(config.ALLOWED_COLLECTIONS, parts)},
+            "collections": {c: p for c, p in zip(config.SEARCHABLE_COLLECTIONS, parts)},
         }
     summary = _collection_summary(col)
     summary["collection"] = col
@@ -469,7 +476,7 @@ def list_docs(
     _user: dict[str, Any] = Depends(require_user),
 ):
     col = _resolve_collection(collection, allow_all=True)
-    target_cols = list(config.ALLOWED_COLLECTIONS) if col == "all" else [col]
+    target_cols = list(config.SEARCHABLE_COLLECTIONS) if col == "all" else [col]
     items: list[dict[str, Any]] = []
     any_ready = False
     for c in target_cols:
@@ -501,7 +508,7 @@ def get_toc(
     _user: dict[str, Any] = Depends(require_user),
 ):
     col = _resolve_collection(collection, allow_all=True)
-    target_cols = list(config.ALLOWED_COLLECTIONS) if col == "all" else [col]
+    target_cols = list(config.SEARCHABLE_COLLECTIONS) if col == "all" else [col]
     q_clean = q.strip()
     doc_clean = doc_id.strip()
     if doc_clean:
@@ -586,7 +593,7 @@ def search_spec_pages(
         any_ready = False
         # 상한 400건까지 각 컬렉션에서 상위 후보 수집 후 통합 정렬
         fetch_cap = min(400, max(limit * page, 120))
-        for c in config.ALLOWED_COLLECTIONS:
+        for c in config.SEARCHABLE_COLLECTIONS:
             if not _specs_ready(c):
                 col_counts[c] = 0
                 continue
@@ -610,10 +617,11 @@ def search_spec_pages(
                 it["collection"] = c
                 merged_items.append(it)
 
+        col_order = {"spec": 0, "elec": 1, "kec": 2}
         if q.strip():
-            merged_items.sort(key=lambda it: (-int(it.get("score", 0)), it.get("spec_code", ""), int(it.get("page_no", 0))))
+            merged_items.sort(key=lambda it: (-int(it.get("score", 0)), col_order.get(it.get("collection", ""), 9), it.get("spec_code", ""), int(it.get("page_no", 0))))
         else:
-            merged_items.sort(key=lambda it: (0 if it.get("collection") == "spec" else 1, it.get("spec_code", ""), int(it.get("page_no", 0))))
+            merged_items.sort(key=lambda it: (col_order.get(it.get("collection", ""), 9), it.get("spec_code", ""), int(it.get("page_no", 0))))
 
         offset = max(0, (page - 1) * limit)
         total = sum(col_counts.values())
@@ -796,6 +804,69 @@ def get_page_detail(
     }
 
 
+# ── Spec Revision Diff Routes ──────────────────────────────────────────────
+
+
+@app.get("/api/diff/summary")
+def diff_summary(
+    base: str = Query(default="spec_prev"),
+    target: str = Query(default="spec"),
+    include_toc: bool = Query(default=False),
+    _user: dict[str, Any] = Depends(require_user),
+):
+    base_col = _resolve_collection(base)
+    target_col = _resolve_collection(target)
+    res = spec_diff.get_diff_summary(base_col=base_col, target_col=target_col, include_toc=include_toc)
+    return {**res, "kst": config.now_kst_iso()}
+
+
+@app.get("/api/diff/doc/{spec_code}")
+def diff_doc_detail(
+    spec_code: str,
+    base: str = Query(default="spec_prev"),
+    target: str = Query(default="spec"),
+    kind: str = Query(default=""),
+    q: str = Query(default="", max_length=200),
+    include_toc: bool = Query(default=False),
+    include_history: bool = Query(default=True),
+    _user: dict[str, Any] = Depends(require_user),
+):
+    base_col = _resolve_collection(base)
+    target_col = _resolve_collection(target)
+    code = _validate_id(spec_code.strip().upper(), "규격 코드")
+    if kind and kind not in ("added", "deleted", "modified"):
+        raise HTTPException(status_code=400, detail="유효하지 않은 변경 유형(kind)입니다.")
+    res = spec_diff.get_doc_diff(code, base_col=base_col, target_col=target_col, include_toc=include_toc)
+    if res is None:
+        raise HTTPException(status_code=404, detail=f"비교 대상 시방서를 찾을 수 없습니다: {code}")
+
+    items = list(res["items"])
+    if not include_history:
+        items = [it for it in items if not it.get("is_history")]
+    if kind:
+        items = [it for it in items if it.get("kind") == kind]
+    q_low = q.strip().lower()
+    if q_low:
+        def _match_item(it: dict[str, Any]) -> bool:
+            hay = " ".join([
+                it.get("section_no", ""),
+                it.get("section_title", ""),
+                " ".join(it.get("old_lines", [])),
+                " ".join(it.get("new_lines", [])),
+            ]).lower()
+            return q_low in hay
+        items = [it for it in items if _match_item(it)]
+
+    return {
+        **res,
+        "base": base_col,
+        "target": target_col,
+        "filtered_total": len(items),
+        "items": items,
+        "kst": config.now_kst_iso(),
+    }
+
+
 # ── Media Delivery ─────────────────────────────────────────────────────────
 
 
@@ -884,7 +955,7 @@ def list_favorites(
     if not favs:
         return {"items": [], "collection": col}
 
-    target_cols = list(config.ALLOWED_COLLECTIONS) if col == "all" else [col]
+    target_cols = list(config.SEARCHABLE_COLLECTIONS) if col == "all" else [col]
     page_meta: dict[str, dict[str, Any]] = {}
     ids = [f["page_id"] for f in favs]
     placeholders = ",".join("?" for _ in ids)
@@ -1265,6 +1336,7 @@ async def receive_sync_bundle(
         except tarfile.TarError as err:
             raise HTTPException(status_code=400, detail=f"유효하지 않은 tar.gz 형식: {err}") from err
 
+        spec_diff.clear_diff_cache()
         db.record_audit("sync-bundle", "SYNC_APPLIED", f"{col}/specs.db", _client_ip(request), _user_agent(request), json.dumps(result))
         return {"status": "ok", "collection": col, "kst": config.now_kst_iso(), **result}
     finally:

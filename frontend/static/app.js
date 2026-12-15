@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.0.0";
+  const APP_VERSION = "2.1.0";
   const $ = (id) => document.getElementById(id);
 
   const KEC_CHAPTER_NAMES = {
@@ -43,7 +43,26 @@
   // ── State ──
   const state = {
     user: null,
-    collection: safeStorageGet("ssv_collection", "spec"), // "spec" | "kec" | "all"
+    collection: safeStorageGet("ssv_collection", "spec"), // "spec" | "elec" | "kec" | "all" | "diff"
+    diff: {
+      summary: null,
+      selectedCode: "",
+      docDetail: null,
+      kind: "",
+      q: "",
+      includeToc: false,
+      includeHistory: true,
+      mode: "list", // "list" | "split" | "sheets"
+      selectedItemId: null,
+      oldDocId: "",
+      newDocId: "",
+      oldPageNo: 1,
+      newPageNo: 1,
+      oldTotal: 0,
+      newTotal: 0,
+      zoom: 100,
+      searchTimer: null
+    },
     docs: [],
     tocItems: [],
     tocExpandedGroups: new Set(),
@@ -214,7 +233,8 @@
       let sumDocs = 0;
       let sumPages = 0;
       for (const item of data.items || []) {
-        const el = item.id === "kec" ? $("hubStatsKec") : $("hubStatsSpec");
+        const elMap = { spec: "hubStatsSpec", elec: "hubStatsElec", kec: "hubStatsKec" };
+        const el = $(elMap[item.id] || "");
         if (el) {
           el.textContent = item.db_ready
             ? `${item.total_docs}권 · ${item.total_pages.toLocaleString()}장 · 조항 ${item.total_headings.toLocaleString()}건`
@@ -226,13 +246,22 @@
       if ($("hubStatsAll")) {
         $("hubStatsAll").textContent = `${sumDocs}권 · ${sumPages.toLocaleString()}장 통합`;
       }
+      try {
+        const dr = await apiFetch("/api/diff/summary");
+        if (dr.ok) {
+          const dd = await dr.json();
+          if ($("hubStatsDiff") && dd.ready) {
+            $("hubStatsDiff").textContent = `변경 ${dd.totals.changed_docs}권 · +${dd.totals.added} / -${dd.totals.deleted} / ~${dd.totals.modified}`;
+          }
+        }
+      } catch (_e2) {}
     } catch (_err) {
       // ignore transient
     }
   }
 
   async function enterWorkspace(col) {
-    const valid = ["spec", "kec", "all"].includes(col) ? col : "spec";
+    const valid = ["spec", "elec", "kec", "all", "diff"].includes(col) ? col : "spec";
     state.collection = valid;
     safeStorageSet("ssv_collection", valid);
     state.selectedDocIds.clear();
@@ -244,19 +273,39 @@
     document.querySelectorAll("#collectionSegment .seg-btn").forEach((btn) => {
       const on = btn.dataset.col === valid;
       btn.classList.toggle("active", on);
-      btn.setAttribute("aria-pressed", String(on));
+      btn.setAttribute("aria-selected", String(on));
+      btn.toggleAttribute("focusgroupstart", on);
+      if (on && typeof btn.scrollIntoView === "function") {
+        btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
     });
 
-    const placeholders = {
-      spec: "시방서 검색: 예) 차압 보온, (엘보 | Elbow), 케이블 -트레이 (⌘K)",
-      kec: "KEC 검색 또는 조항번호: 예) 241.17, 전기자동차 충전, 접지 -피뢰 (⌘K)",
-      all: "시방서 + KEC 통합 검색: 예) 접지 케이블, 241.17, 보온 (⌘K)"
-    };
-    $("searchInput").placeholder = placeholders[valid] || placeholders.spec;
-
+    const isDiff = valid === "diff";
     $("collectionHub").classList.add("hidden");
     $("topbar").classList.remove("hidden");
     $("appMain").classList.remove("hidden");
+    $("workspace").classList.toggle("hidden", isDiff);
+    $("diffWorkspace").classList.toggle("hidden", !isDiff);
+
+    document.querySelector(".tb-center")?.classList.toggle("hidden", isDiff);
+    $("layoutPresets")?.classList.toggle("hidden", isDiff);
+    $("btnToggleSidebar")?.classList.toggle("hidden", isDiff);
+    $("btnToggleInspector")?.classList.toggle("hidden", isDiff);
+    if (isDiff) {
+      $("activeRibbon").classList.add("hidden");
+      $("syncBanner").classList.add("hidden");
+      $("metaBadge").textContent = "설비제어 개정 비교";
+      await loadDiffSummary();
+      return;
+    }
+
+    const placeholders = {
+      spec: "설비제어 시방서 검색: 예) 차압 보온, (엘보 | Elbow), 케이블 -트레이 (⌘K)",
+      elec: "전기 시방서 검색: 예) 지중전선로, 수변전, 접지, 방폭, UPS (⌘K)",
+      kec: "KEC 검색 또는 조항번호: 예) 241.17, 전기자동차 충전, 접지 -피뢰 (⌘K)",
+      all: "설비제어 + 전기 + KEC 통합 검색: 예) 접지 케이블, 241.17, 방폭 (⌘K)"
+    };
+    $("searchInput").placeholder = placeholders[valid] || placeholders.spec;
 
     applyPaneDimensions();
     applyLayoutState();
@@ -421,7 +470,8 @@
     $("btnToggleTopbar").setAttribute("aria-pressed", String(isCol));
     if (isCol) {
       $("collapsedSummary").classList.remove("hidden");
-      const colLabel = state.collection === "kec" ? "KEC" : state.collection === "all" ? "통합" : "시방서";
+      const colLabelMap = { spec: "설비제어", elec: "전기", kec: "KEC", all: "통합", diff: "개정비교" };
+      const colLabel = colLabelMap[state.collection] || "설비제어";
       $("collapsedQueryBadge").textContent = state.query
         ? `${colLabel} · "${state.query}" (${state.total}건)`
         : `${colLabel} (${state.total.toLocaleString()}장)`;
@@ -604,12 +654,15 @@
     const dbReady = Boolean(meta.db_ready && docsPayload.db_ready);
     $("syncBanner").classList.toggle("hidden", dbReady);
     if (!dbReady) {
-      $("syncBannerText").textContent = col === "kec"
-        ? "KEC 2026 인덱스가 아직 동기화되지 않았습니다. Google Drive KEC 폴더 동기화 또는 관리자 업로드를 확인하세요."
-        : "아직 시방서 인덱스가 준비되지 않았습니다. 워커가 Google Drive 문서를 수집 중입니다.";
+      const emptyMsgMap = {
+        kec: "KEC 2026 인덱스가 아직 동기화되지 않았습니다. Google Drive KEC 폴더 동기화 또는 관리자 업로드를 확인하세요.",
+        elec: "전기 시방서 인덱스가 아직 준비되지 않았습니다. Google Drive 전기 폴더 동기화 또는 관리자 업로드를 확인하세요."
+      };
+      $("syncBannerText").textContent = emptyMsgMap[col] || "아직 시방서 인덱스가 준비되지 않았습니다. 워커가 Google Drive 문서를 수집 중입니다.";
     }
 
-    const prefix = col === "kec" ? "KEC" : col === "all" ? "통합" : "시방서";
+    const prefixMap = { spec: "설비제어", elec: "전기", kec: "KEC", all: "통합" };
+    const prefix = prefixMap[col] || "설비제어";
     $("metaBadge").textContent = dbReady
       ? `${prefix} ${meta.total_docs}권 · ${(meta.total_pages || 0).toLocaleString()}p`
       : `${prefix} 대기중`;
@@ -632,7 +685,7 @@
     });
     wrap.appendChild(allBtn);
 
-    for (const d of state.docs) {
+    const addDocBtn = (d) => {
       const btn = document.createElement("button");
       btn.type = "button";
       const selected = state.selectedDocIds.has(d.doc_id);
@@ -646,6 +699,27 @@
         runSearch(1, { autoSelectFirst: true });
       });
       wrap.appendChild(btn);
+    };
+
+    if (state.collection === "elec") {
+      const buckets = [
+        { label: "전기공사 시방서 (E)", items: state.docs.filter((d) => /^E\d/i.test(d.spec_code)) },
+        { label: "제어(전력) 시방서 (I4)", items: state.docs.filter((d) => /^I4/i.test(d.spec_code)) },
+        { label: "품질기준 / 기타", items: state.docs.filter((d) => !/^E\d|^I4/i.test(d.spec_code)) }
+      ];
+      for (const b of buckets) {
+        if (!b.items.length) continue;
+        const lbl = document.createElement("div");
+        lbl.className = "doc-group-label";
+        lbl.textContent = `${b.label} · ${b.items.length}권`;
+        wrap.appendChild(lbl);
+        b.items.forEach(addDocBtn);
+      }
+      return;
+    }
+
+    for (const d of state.docs) {
+      addDocBtn(d);
     }
   }
 
@@ -694,8 +768,8 @@
     let summaryTxt = state.query
       ? `"${state.query}" ${state.total.toLocaleString()}건`
       : `전체 ${state.total.toLocaleString()}페이지`;
-    if (col === "all" && (cc.spec || cc.kec)) {
-      summaryTxt += ` (시방서 ${cc.spec || 0} · KEC ${cc.kec || 0})`;
+    if (col === "all" && (cc.spec || cc.elec || cc.kec)) {
+      summaryTxt += ` (설비제어 ${cc.spec || 0} · 전기 ${cc.elec || 0} · KEC ${cc.kec || 0})`;
     }
     $("gridSummary").textContent = summaryTxt;
     $("sideSummaryText").textContent = summaryTxt;
@@ -720,13 +794,14 @@
   }
 
   function groupResultKey(item) {
-    const itemCol = item.collection || (state.collection === "kec" ? "kec" : "spec");
+    const itemCol = item.collection || (state.collection === "kec" ? "kec" : state.collection === "elec" ? "elec" : "spec");
     if (itemCol === "kec") {
       const ch = (item.section_no || "").trim().charAt(0);
       if (KEC_CHAPTER_NAMES[ch]) return { key: `kec:${ch}`, label: `KEC · ${KEC_CHAPTER_NAMES[ch]}` };
       return { key: "kec:etc", label: "KEC · 기타 / 부속서" };
     }
-    return { key: `spec:${item.spec_code}`, label: `${item.spec_code} · ${item.doc_title}` };
+    const prefix = itemCol === "elec" ? "전기" : "설비제어";
+    return { key: `${itemCol}:${item.spec_code}`, label: `${prefix} · ${item.spec_code} ${item.doc_title}` };
   }
 
   function renderSideResults() {
@@ -1839,11 +1914,342 @@
     $("inspPinsPane").classList.toggle("hidden", tabName !== "pins");
   }
 
+  // ── Spec Revision Diff Workspace (구버전 vs 최신버전) ──
+  function renderInlineSegments(segments) {
+    if (!Array.isArray(segments) || !segments.length) return "";
+    return segments.map((seg) => {
+      const txt = escapeHtml(seg.text || "");
+      if (seg.op === "delete") return `<del class="diff-del">${txt}</del>`;
+      if (seg.op === "insert") return `<ins class="diff-ins">${txt}</ins>`;
+      return txt;
+    }).join("");
+  }
+
+  function applyDiffMode(mode) {
+    const valid = ["list", "split", "sheets"].includes(mode) ? mode : "list";
+    state.diff.mode = valid;
+    const content = $("diffContent");
+    content.classList.remove("mode-list", "mode-split", "mode-sheets");
+    content.classList.add(`mode-${valid}`);
+    $("diffComparePane").classList.toggle("hidden", valid === "list");
+
+    document.querySelectorAll("#diffModeSegment .seg-btn").forEach((btn) => {
+      const on = btn.dataset.diffMode === valid;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+
+    if (valid !== "list") {
+      renderDiffSheets();
+    }
+  }
+
+  async function loadDiffSummary(preserveCode = false) {
+    const listEl = $("diffDocList");
+    listEl.innerHTML = `<div class="diff-empty-box">설비제어 시방서 개정 내역을 분석 중입니다…</div>`;
+    try {
+      const params = new URLSearchParams({
+        include_toc: state.diff.includeToc ? "true" : "false"
+      });
+      const res = await apiFetch(`/api/diff/summary?${params.toString()}`);
+      if (!res.ok) throw new Error("DIFF_SUMMARY_FAIL");
+      const data = await res.json();
+      state.diff.summary = data;
+
+      if (!data.ready) {
+        $("diffGlobalSummary").textContent = "비교 데이터 준비 중";
+        listEl.innerHTML = `<div class="diff-empty-box">구버전(spec_prev) 또는 최신버전(spec) 인덱스가 아직 동기화되지 않았습니다.</div>`;
+        $("diffItemsList").innerHTML = `<div class="diff-empty-box">비교할 시방서 데이터가 준비되면 자동으로 표시됩니다.</div>`;
+        return;
+      }
+
+      const t = data.totals || {};
+      $("diffGlobalSummary").textContent = `변경 ${t.changed_docs || 0}/${t.docs || 0}권`;
+      $("metaBadge").textContent = `개정비교 +${t.added || 0} / -${t.deleted || 0} / ~${t.modified || 0}`;
+
+      renderDiffDocList();
+
+      const docs = data.docs || [];
+      let nextCode = preserveCode && state.diff.selectedCode ? state.diff.selectedCode : "";
+      if (!nextCode || !docs.some((d) => d.spec_code === nextCode)) {
+        const firstChanged = docs.find((d) => d.status !== "unchanged") || docs[0];
+        nextCode = firstChanged ? firstChanged.spec_code : "";
+      }
+      if (nextCode) {
+        await selectDiffDoc(nextCode);
+      }
+    } catch (_err) {
+      $("diffGlobalSummary").textContent = "오류";
+      listEl.innerHTML = `<div class="diff-empty-box">개정 비교 요약을 불러오지 못했습니다.</div>`;
+    }
+  }
+
+  function renderDiffDocList() {
+    const listEl = $("diffDocList");
+    listEl.innerHTML = "";
+    const docs = state.diff.summary?.docs || [];
+    if (!docs.length) {
+      listEl.innerHTML = `<div class="diff-empty-box">비교 대상 시방서가 없습니다.</div>`;
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const d of docs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `diff-doc-card${d.spec_code === state.diff.selectedCode ? " active" : ""}`;
+      btn.dataset.code = d.spec_code;
+
+      const deltaStr = d.page_delta > 0 ? `+${d.page_delta}p` : d.page_delta < 0 ? `${d.page_delta}p` : "동일";
+      const pillsHtml = d.status === "unchanged"
+        ? `<span class="diff-pill diff-pill-same">변경 없음</span>`
+        : [
+            d.added ? `<span class="diff-pill diff-pill-add">+추가 ${d.added}</span>` : "",
+            d.deleted ? `<span class="diff-pill diff-pill-del">-삭제 ${d.deleted}</span>` : "",
+            d.modified ? `<span class="diff-pill diff-pill-mod">~변경 ${d.modified}</span>` : ""
+          ].filter(Boolean).join("");
+
+      btn.innerHTML = `
+        <div class="diff-doc-card-top">
+          <span class="diff-doc-code">${escapeHtml(d.spec_code)}</span>
+          <span class="diff-doc-pages">${d.old_pages}p → ${d.new_pages}p (${deltaStr})</span>
+        </div>
+        <div class="diff-doc-name" title="${escapeHtml(d.title)}">${escapeHtml(d.title)}</div>
+        <div class="diff-doc-rev">${escapeHtml(d.old_rev_date)} → ${escapeHtml(d.new_rev_date)}</div>
+        <div class="diff-count-pills">${pillsHtml}</div>
+      `;
+      btn.addEventListener("click", () => selectDiffDoc(d.spec_code));
+      frag.appendChild(btn);
+    }
+    listEl.appendChild(frag);
+  }
+
+  async function selectDiffDoc(specCode) {
+    state.diff.selectedCode = specCode;
+    state.diff.selectedItemId = null;
+    renderDiffDocList();
+
+    const params = new URLSearchParams({
+      include_toc: state.diff.includeToc ? "true" : "false",
+      include_history: state.diff.includeHistory ? "true" : "false"
+    });
+    if (state.diff.kind) params.set("kind", state.diff.kind);
+    if (state.diff.q) params.set("q", state.diff.q);
+
+    $("diffItemsList").innerHTML = `<div class="diff-empty-box">${escapeHtml(specCode)} 변경 내역을 불러오는 중…</div>`;
+    try {
+      const res = await apiFetch(`/api/diff/doc/${encodeURIComponent(specCode)}?${params.toString()}`);
+      if (!res.ok) throw new Error("DIFF_DOC_FAIL");
+      const data = await res.json();
+      state.diff.docDetail = data;
+
+      state.diff.oldDocId = data.old_doc_id || specCode;
+      state.diff.newDocId = data.new_doc_id || specCode;
+      state.diff.oldTotal = data.old_pages || 0;
+      state.diff.newTotal = data.new_pages || 0;
+
+      const c = data.counts || { added: 0, deleted: 0, modified: 0, total: 0 };
+      $("diffDocHeading").textContent = `${data.spec_code} · ${data.title}`;
+      const deltaStr = data.page_delta > 0 ? `+${data.page_delta}p` : data.page_delta < 0 ? `${data.page_delta}p` : "페이지 동일";
+      $("diffDocMeta").textContent = `개정일 ${data.old_rev_date} → ${data.new_rev_date} · ${data.old_pages}p → ${data.new_pages}p (${deltaStr})`;
+
+      $("diffCntAll").textContent = String(c.total || 0);
+      $("diffCntAdd").textContent = String(c.added || 0);
+      $("diffCntDel").textContent = String(c.deleted || 0);
+      $("diffCntMod").textContent = String(c.modified || 0);
+
+      renderDiffItems();
+
+      const firstItem = (data.items || [])[0];
+      state.diff.oldPageNo = firstItem?.old_page_no || 1;
+      state.diff.newPageNo = firstItem?.new_page_no || 1;
+      if (state.diff.mode !== "list") {
+        renderDiffSheets();
+      }
+    } catch (_err) {
+      $("diffItemsList").innerHTML = `<div class="diff-empty-box">문서 비교 데이터를 불러오지 못했습니다.</div>`;
+    }
+  }
+
+  function renderDiffItems() {
+    const listEl = $("diffItemsList");
+    listEl.innerHTML = "";
+    const detail = state.diff.docDetail;
+    const items = detail?.items || [];
+
+    if (!items.length) {
+      const msg = detail?.status === "unchanged"
+        ? "이전 버전과 최신 버전의 본문 내용이 동일합니다. (변경 없음)"
+        : "현재 필터 조건에 해당하는 변경 항목이 없습니다.";
+      listEl.innerHTML = `<div class="diff-empty-box">${escapeHtml(msg)}</div>`;
+      return;
+    }
+
+    const kindLabels = { added: "+ 추가", deleted: "− 삭제", modified: "~ 변경" };
+    const frag = document.createDocumentFragment();
+
+    for (const it of items) {
+      const card = document.createElement("article");
+      card.className = `diff-card kind-${it.kind}${state.diff.selectedItemId === it.id ? " selected" : ""}`;
+      card.dataset.diffId = it.id;
+
+      const secText = [it.section_no, it.section_title].filter(Boolean).join(" ") || "본문";
+      const pageBadge = `구 p.${it.old_page_no || "-"} ↔ 신 p.${it.new_page_no || "-"}`;
+
+      let bodyHtml = "";
+      if (it.kind === "added") {
+        bodyHtml = `<div class="diff-row-box is-new"><span class="diff-row-tag">신규</span>${renderInlineSegments(it.inline_new)}</div>`;
+      } else if (it.kind === "deleted") {
+        bodyHtml = `<div class="diff-row-box is-old"><span class="diff-row-tag">삭제</span>${renderInlineSegments(it.inline_old)}</div>`;
+      } else {
+        bodyHtml = `
+          <div class="diff-row-box is-old"><span class="diff-row-tag">이전</span>${renderInlineSegments(it.inline_old)}</div>
+          <div class="diff-row-box is-new"><span class="diff-row-tag">최신</span>${renderInlineSegments(it.inline_new)}</div>
+        `;
+      }
+
+      const ctxHtml = it.context_before
+        ? `<div class="diff-context-line" title="${escapeHtml(it.context_before)}">문맥: ${escapeHtml(it.context_before)}</div>`
+        : "";
+
+      card.innerHTML = `
+        <div class="diff-card-head">
+          <div class="diff-card-title-group">
+            <span class="diff-kind-badge kind-${it.kind}">${kindLabels[it.kind] || it.kind}</span>
+            <span class="diff-sec-label">${escapeHtml(secText)}</span>
+            ${it.is_history ? `<span class="diff-hist-tag">개정이력</span>` : ""}
+          </div>
+          <div class="diff-card-actions">
+            <button type="button" class="tb-btn btn-sm btn-diff-compare" title="구버전과 최신버전 원본 장표 좌우 비교">${escapeHtml(pageBadge)} 장표 비교</button>
+            ${it.new_page_id ? `<button type="button" class="tb-btn btn-sm btn-diff-open-new" title="최신 설비제어 뷰어에서 해당 페이지 열기">최신 열기</button>` : ""}
+          </div>
+        </div>
+        ${ctxHtml}
+        <div class="diff-block-list">${bodyHtml}</div>
+      `;
+
+      card.querySelector(".btn-diff-compare").addEventListener("click", () => {
+        state.diff.selectedItemId = it.id;
+        state.diff.oldPageNo = it.old_page_no || 1;
+        state.diff.newPageNo = it.new_page_no || 1;
+        document.querySelectorAll(".diff-card.selected").forEach((el) => el.classList.remove("selected"));
+        card.classList.add("selected");
+        if (state.diff.mode === "list") {
+          applyDiffMode("split");
+        } else {
+          renderDiffSheets();
+        }
+      });
+
+      const openNewBtn = card.querySelector(".btn-diff-open-new");
+      if (openNewBtn && it.new_page_id) {
+        openNewBtn.addEventListener("click", async () => {
+          await enterWorkspace("spec");
+          await openPageDetail(it.new_page_id, "spec");
+        });
+      }
+
+      frag.appendChild(card);
+    }
+    listEl.appendChild(frag);
+  }
+
+  function _padPageNo(n) {
+    return String(Math.max(1, Number(n) || 1)).padStart(3, "0");
+  }
+
+  function renderDiffSheets() {
+    const d = state.diff;
+    if (!d.selectedCode) return;
+
+    const oldNo = Math.max(1, Math.min(d.oldTotal || 1, d.oldPageNo || 1));
+    const newNo = Math.max(1, Math.min(d.newTotal || 1, d.newPageNo || 1));
+    d.oldPageNo = oldNo;
+    d.newPageNo = newNo;
+
+    const oldPid = d.oldDocId ? `${d.oldDocId}_p${_padPageNo(oldNo)}` : "";
+    const newPid = d.newDocId ? `${d.newDocId}_p${_padPageNo(newNo)}` : "";
+
+    $("diffCompareTitle").textContent = `${d.selectedCode} 원본 장표 비교 — 이전 p.${oldNo} ↔ 최신 p.${newNo}`;
+    $("diffZoomLabel").textContent = `${d.zoom}%`;
+    $("diffOldPageLabel").textContent = d.oldTotal ? `p.${oldNo} / ${d.oldTotal}` : "없음";
+    $("diffNewPageLabel").textContent = d.newTotal ? `p.${newNo} / ${d.newTotal}` : "없음";
+    $("btnDiffOldPrev").disabled = oldNo <= 1;
+    $("btnDiffOldNext").disabled = oldNo >= d.oldTotal;
+    $("btnDiffNewPrev").disabled = newNo <= 1;
+    $("btnDiffNewNext").disabled = newNo >= d.newTotal;
+
+    const renderCanvas = (el, pid, col, total, pdfLinkEl) => {
+      el.innerHTML = "";
+      if (!pid || !total) {
+        el.innerHTML = `<div class="diff-empty-box">해당 버전 장표가 없습니다.</div>`;
+        pdfLinkEl.classList.add("hidden");
+        return;
+      }
+      const img = document.createElement("img");
+      img.alt = `${col === "spec_prev" ? "이전 버전" : "최신 버전"} ${pid}`;
+      img.src = `/api/pages/${encodeURIComponent(pid)}/preview.webp?collection=${encodeURIComponent(col)}`;
+      img.style.width = `${d.zoom}%`;
+      img.style.maxWidth = d.zoom > 100 ? "none" : "100%";
+      el.appendChild(img);
+      pdfLinkEl.href = `/api/pages/${encodeURIComponent(pid)}/pdf?collection=${encodeURIComponent(col)}`;
+      pdfLinkEl.classList.remove("hidden");
+    };
+
+    renderCanvas($("diffOldCanvas"), oldPid, "spec_prev", d.oldTotal, $("btnDiffOldPdf"));
+    renderCanvas($("diffNewCanvas"), newPid, "spec", d.newTotal, $("btnDiffNewPdf"));
+  }
+
   function bindEvents() {
-    // Collection Switch (시방서 | KEC | 통합)
+    // Collection Switch (설비제어 | 전기 | KEC | 통합 | 개정비교)
     document.querySelectorAll("#collectionSegment .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => enterWorkspace(btn.dataset.col));
     });
+
+    // Diff Workspace Controls
+    document.querySelectorAll("#diffKindSegment .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.diff.kind = btn.dataset.diffKind || "";
+        document.querySelectorAll("#diffKindSegment .seg-btn").forEach((b) => {
+          const on = b === btn;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-selected", String(on));
+          b.toggleAttribute("focusgroupstart", on);
+        });
+        if (state.diff.selectedCode) selectDiffDoc(state.diff.selectedCode);
+      });
+    });
+    document.querySelectorAll("#diffModeSegment .seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => applyDiffMode(btn.dataset.diffMode));
+    });
+    $("diffSearchInput").addEventListener("input", (e) => {
+      clearTimeout(state.diff.searchTimer);
+      state.diff.q = e.target.value.trim();
+      state.diff.searchTimer = setTimeout(() => {
+        if (state.diff.selectedCode) selectDiffDoc(state.diff.selectedCode);
+      }, 180);
+    });
+    $("diffChkToc").addEventListener("change", (e) => {
+      state.diff.includeToc = e.target.checked;
+      loadDiffSummary(true);
+    });
+    $("diffChkHistory").addEventListener("change", (e) => {
+      state.diff.includeHistory = e.target.checked;
+      if (state.diff.selectedCode) selectDiffDoc(state.diff.selectedCode);
+    });
+    $("btnDiffOldPrev").addEventListener("click", () => { state.diff.oldPageNo--; renderDiffSheets(); });
+    $("btnDiffOldNext").addEventListener("click", () => { state.diff.oldPageNo++; renderDiffSheets(); });
+    $("btnDiffNewPrev").addEventListener("click", () => { state.diff.newPageNo--; renderDiffSheets(); });
+    $("btnDiffNewNext").addEventListener("click", () => { state.diff.newPageNo++; renderDiffSheets(); });
+    $("btnDiffZoomIn").addEventListener("click", () => {
+      state.diff.zoom = Math.min(240, state.diff.zoom + 20);
+      renderDiffSheets();
+    });
+    $("btnDiffZoomOut").addEventListener("click", () => {
+      state.diff.zoom = Math.max(60, state.diff.zoom - 20);
+      renderDiffSheets();
+    });
+    $("btnDiffCloseCompare").addEventListener("click", () => applyDiffMode("list"));
 
     // Layout Presets (1~5)
     document.querySelectorAll("#layoutPresets .seg-btn").forEach((btn) => {
@@ -1920,8 +2326,10 @@
 
     // Hub buttons
     $("btnSelectSpec").addEventListener("click", () => enterWorkspace("spec"));
+    $("btnSelectElec")?.addEventListener("click", () => enterWorkspace("elec"));
     $("btnSelectKec").addEventListener("click", () => enterWorkspace("kec"));
     $("btnSelectAll").addEventListener("click", () => enterWorkspace("all"));
+    $("btnSelectDiff")?.addEventListener("click", () => enterWorkspace("diff"));
     $("btnHubTheme").addEventListener("click", toggleTheme);
     $("btnHubAdmin").addEventListener("click", () => { openDialog("adminDialog"); loadSyncStatus(); });
     $("btnHubLogout").addEventListener("click", async () => {

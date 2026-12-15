@@ -54,6 +54,22 @@ def test_parse_spec_filename_and_boilerplate_stripping():
     assert headings[0]["section_no"] == "3.1.1.4"
     assert headings[0]["code_ref"] == "I24010"
 
+    # 전기 시방서 특수 파일명 패턴 검증 (_E01000_, )202112, 방폭 품질기준)
+    e1 = parse_spec_filename("KH_01079642_전기+일반공통사항+시방서_E01000_202212.pdf")
+    assert e1["spec_code"] == "E01000"
+    assert e1["rev_date"] == "202212"
+    assert e1["title"] == "전기 일반공통사항 시방서"
+
+    e7 = parse_spec_filename("KH_01079664_전기+예비전원설비공사+시방서(E07000)202112.pdf")
+    assert e7["spec_code"] == "E07000"
+    assert e7["rev_date"] == "202112"
+    assert e7["title"] == "전기 예비전원설비공사 시방서"
+
+    ex = parse_spec_filename("240227 NRD-K 방폭설비공사 품질기준_Rev.00.pdf")
+    assert ex["spec_code"] == "EX0000"
+    assert ex["rev_date"] == "20240227"
+    assert "방폭설비공사 품질기준" in ex["title"]
+
 
 def test_needs_spec_ocr_gate():
     from scripts.ocr_engine import needs_spec_ocr
