@@ -2700,6 +2700,8 @@ body.zen-fullscreen .pane-resizer {
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .diff-ver-pill.pill-old {
@@ -2717,6 +2719,7 @@ body.zen-fullscreen .pane-resizer {
   font-weight: 600;
   color: var(--text);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .diff-sheet-nav {
